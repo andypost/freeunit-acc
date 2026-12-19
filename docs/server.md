@@ -317,4 +317,4 @@ API answers for a small stack. It is done when:
 5. (Decided, #15: verdicts of all three reviewers are carried by `patch_id` after a clean rebase; CI and TLC never.)
 6. (Decided, #16: when Codex is unavailable a substitute reviewer runs; no waiting, no `n/a`.)
 7. (Decided, #17: no separate GitHub identities; the lock stays cooperative. Shared state may live in an artifact database, see #22.)
-8. Is the TLC gate required only for rows that have a `model_row`, and does stack A wait for the model manifest?
+8. (Decided, #18: the TLC gate is required only for rows that have a `model_row`; stack A does not wait for the model manifest, which is drafted in parallel.)
