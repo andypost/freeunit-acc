@@ -11,11 +11,12 @@ no application and no build. The route table is in [config.json](config.json).
    the FreeUnit router needs read and search rights only.
 3. Put `config.json` in place (change the listener and the directory).
 
-## What was checked
+## What is checked
 
-On a local `unitd` 1.37.3 (built with `--tests`), with the `core` profile of
-`tests/`: 9 of 11 tests pass and 2 are skipped, because they belong to the
-`strict` profile. No CI job runs this yet.
+The CI job `static` installs the FreeUnit 1.37.3 package (its SHA-256 is pinned
+in `.github/workflows/ci.yml` and checked), starts `freeunitd` with
+[config.json](config.json), and runs the `core` profile of `tests/` against it:
+10 tests pass and 2 are skipped, because they belong to the `strict` profile.
 
 ## Differences from the component
 
