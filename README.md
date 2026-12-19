@@ -4,8 +4,8 @@ A read-only page for the agent network, in two variants that follow one
 contract. Another program writes `state.json`; the page polls it.
 
 Status: prototype. Nothing here is a compliance claim.
-It started as a draft pull request in `freeunitorg/freeunit-exp` (#192) and
-lives in this private repository for now.
+It started as a draft pull request in `freeunitorg/freeunit-exp` (#192), which
+was closed when the project moved here.
 
 | Variant | What it is | Build cost | Where |
 |---|---|---|---|
