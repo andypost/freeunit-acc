@@ -290,7 +290,7 @@ API answers for a small stack. It is done when:
 2. Do we merge the relay branch of the harness into `main` and close the question of a separate bus repository?
 3. (Decided, #13: the first live claim wins; one time to live of 12 h.)
 4. (Decided: no stored `stacks.json`; the stacks are derived each cycle, see "Stacks and tasks".)
-5. May verdicts be carried by `patch_id` after a clean rebase, for each of the three reviewers?
+5. (Decided, #15: verdicts of all three reviewers are carried by `patch_id` after a clean rebase; CI and TLC never.)
 6. When the Codex quota is gone: wait for the next day, or allow `n/a` with a reason for paths that are not risky?
 7. Do we want separate GitHub identities per line (then the lease can be enforced), or does the lock stay cooperative?
 8. Is the TLC gate required only for rows that have a `model_row`, and does stack A wait for the model manifest?
