@@ -31,7 +31,7 @@ not part of the first step. See "Rejected options".
 | Part | Does | Pure function |
 |---|---|---|
 | `collect` | Reads the sources into raw JSON files. Uses conditional requests (ETag). | no (does I/O) |
-| `reduce` | Takes raw files and `stacks.json`; writes gate records and the new `state.json`. | yes |
+| `reduce` | Takes the raw files; derives the stacks; writes gate records and the new `state.json`. | yes |
 | `beat` | Every 30 s rewrites `updated` and `sources[].as_of` from the cache. | no |
 
 `reduce` has no I/O except its input files and its output file. This is what
@@ -65,30 +65,52 @@ harness.
 
 ## Stacks and tasks
 
-A plan file `stacks.json` holds the intent. A person edits it. One entry:
+Nothing about stacks is stored in a file (decision of the maintainer, issue #14).
+`reduce` derives the stacks again in each cycle, from GitHub and from a few
+rules. The same input gives the same stacks.
 
-```json
-{ "id": "A2", "pr": "freeunitorg/freeunit#1021",
-  "unit": "what this small change does",
-  "depends_on": ["A1"], "model_row": "TLS-7",
-  "owns": ["src/nxt_openssl.c"],
-  "gates": ["ci", "deepseek", "codex", "deep", "tlc"],
-  "release": "1.38" }
-```
+**Facts, from the API (no one edits them):**
+- A pull request whose base branch is the head branch of another open pull
+  request is its child. A stack is a chain of such pull requests, from the one
+  that has the default branch as its base.
+- `head`, `base_ref`, `base_sha`, `patch_id`, `behind_parent` (the head of the
+  parent is not an ancestor of the head of the child), `owns` (the files of the
+  diff) and `state`.
 
-`reduce` adds the dynamic part. Nobody edits it by hand: `head`, `base_ref`,
-`base_sha`, `patch_id`, `behind_parent`, `owner`, `lease`, `gates` and `state`.
+**Intent, from labels and the milestone (set by people with write rights):**
+- `stack:<name>` names the stack. Without it, the name is the number of the
+  first pull request in the chain.
+- `release:<version>` or the milestone of the pull request gives the release.
+- `model-row:<id>` ties the pull request to a row of the formal model; it makes
+  the model check (TLC) a required gate.
+- A planned unit that has no pull request yet is an issue with the label
+  `stack-unit`, opened by a trusted login. Its line `depends-on: #<n>` is read
+  only from the body of such an issue. The text of a pull request or a comment
+  from anyone else is never read as intent.
 
-`state` moves along: `planned` (no PR yet), `open`, `in_review`,
-`needs_restack`, `contested`, `blocked`, `ready_for_maintainer`, `merged`.
+**Rules, kept with `cc-state` (small, versioned code, not a plan):**
+- Required gates: `ci`, the first cheap reviewer and Codex for every pull
+  request. The deep review is added when the diff touches a risky path (a list
+  of path prefixes in the rules, for example the isolation and TLS code). The
+  model check is added by `model-row`.
+- Which pull requests are polled: those of a trusted login, and those with a
+  `stack:` label. Not all open pull requests (see "Cost and failure").
 
-- `depends_on` is checked against the facts. The base branch of a child PR
-  must be the branch of its parent. A difference is an error of the file
-  check in CI.
+`state` moves along: `planned` (an issue, no pull request yet), `open`,
+`in_review`, `needs_restack`, `contested`, `blocked`, `ready_for_maintainer`,
+`merged`.
+
+- A label that is missing or wrong is shown, not guessed: the unit gets
+  `intent: unknown` and the page says so. `reduce` does not invent a release or
+  a model row.
 - `needs_restack` means that the head of the parent is not an ancestor of the
   head of the child.
-- The unit of ownership stays the ledger task: `pr/<n>` for a PR, `job/<id>`
-  for a stack row that has no PR yet. No new kind of task is needed.
+- The unit of ownership stays the ledger task: `pr/<n>` for a pull request,
+  `job/<id>` for a `stack-unit` issue. No new kind of task is needed.
+
+What cannot be derived, and so must be a label or an issue: the release, the
+model row, and the order of units that have no pull request. A check in CI
+(issue #3) reports a stack whose chain and labels disagree.
 
 ## Decisions: gates, not votes
 
@@ -202,7 +224,7 @@ A worker gets a diff and a SHA, not a token.
 
 - Polling all open pull requests every 5 minutes with PR, checks, comments
   and reviews needs about 4900 requests per hour. The limit is 5000. So only
-  the pull requests in `stacks.json` are polled, with conditional requests.
+  the pull requests of a trusted login and those with a `stack:` label are polled, with conditional requests.
 - A source that fails gives `unavailable` with a reason. The gate stays
   `pending`. A timeout never becomes a pass.
 
@@ -264,10 +286,10 @@ API answers for a small stack. It is done when:
 
 ## Open decisions for the maintainer
 
-1. Which always-on machine hosts `cc-state` (a role from the host list, not a name)?
+1. (Decided, #11: the external free-tier server hosts `cc-state`; see #21.)
 2. Do we merge the relay branch of the harness into `main` and close the question of a separate bus repository?
-3. The lock rule: "the first live claim wins", with one time to live of 12 h or 24 h?
-4. Where does `stacks.json` live: the harness, the experiment repository or the model repository?
+3. (Decided, #13: the first live claim wins; one time to live of 12 h.)
+4. (Decided: no stored `stacks.json`; the stacks are derived each cycle, see "Stacks and tasks".)
 5. May verdicts be carried by `patch_id` after a clean rebase, for each of the three reviewers?
 6. When the Codex quota is gone: wait for the next day, or allow `n/a` with a reason for paths that are not risky?
 7. Do we want separate GitHub identities per line (then the lease can be enforced), or does the lock stay cooperative?
