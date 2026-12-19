@@ -120,14 +120,17 @@ jobs:
             "https://github.com/freeunitorg/freeunit/releases/download/${FREEUNIT_VERSION}/freeunit_${FREEUNIT_VERSION}-1.trixie_amd64.deb"
           echo "${FREEUNIT_DEB_SHA256}  freeunit.deb" | sha256sum -c -
           apt-get install -y -qq --no-install-recommends ./freeunit.deb
-          unitd --version
+          UNITD=$(dpkg -L freeunit | grep -E '/s?bin/unitd$' | head -n 1)
+          test -x "$UNITD"
+          echo "UNITD=$UNITD" >> "$GITHUB_ENV"
+          "$UNITD" --version
 
       - name: Start unitd with the static route
         run: |
           install -d -m 755 /srv/control/www /tmp/unit-state
           cp assets/index.html assets/app.js assets/app.css /srv/control/www/
           printf '{"version":1}' > /srv/control/www/state.json
-          unitd --control unix:/tmp/unit-control.sock --log /tmp/unit.log \
+          "$UNITD" --control unix:/tmp/unit-control.sock --log /tmp/unit.log \
             --pid /tmp/unit.pid --statedir /tmp/unit-state --tmpdir /tmp \
             --user root --group root
           for i in $(seq 1 50); do
