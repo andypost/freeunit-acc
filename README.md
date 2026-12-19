@@ -64,3 +64,7 @@ login: run them behind a network border or a proxy that checks the viewer.
 - [docs/access.md](docs/access.md): who may read and write what
 - [docs/server.md](docs/server.md): the program that writes `state.json` (a proposal; not built)
 - [model/README.md](model/README.md): the TLA+ model, its properties and mutants, and `assumptions.json`
+
+## License
+
+Apache License 2.0, as FreeUnit. See [LICENSE](LICENSE).
