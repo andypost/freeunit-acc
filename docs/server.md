@@ -51,7 +51,7 @@ The writer replaces `state.json` by rename, so the page never sees a half file.
 |---|---|---|---|
 | CI | check runs of the head commit | all required checks `success` is pass; any `failure` is a blocker | the SHA in the request |
 | Codex | the state comment of the bot (`codex-review-state:v1`) | `completed` and no unresolved finding is pass | `commit_sha` in the comment |
-| Codex limit | the "usage limits" comment | `unavailable`; not a verdict | head at the time of the comment |
+| Codex limit or any other Codex failure | the "usage limits" comment, or no answer in time | `unavailable`; not a verdict. The gate is then filled by a substitute reviewer (see "Substitute for Codex") | head at the time of the comment |
 | DeepSeek (dsh) | a bus line `finding` with `pr`, `sha`, `verdict` | `no-blocker` or `blocker` | the `sha` field (make it required) |
 | Other reviewers | a relay line `verdict: <repo>#<pr> — <sha40> — <verdict> — <model>` from a trusted login | as in the line | the 40-digit SHA in the line |
 | Deep review (one per PR) | a gate in the task ledger plus a bus line | pass or blocker | the SHA that was read |
@@ -120,7 +120,7 @@ chain of gates, each with a veto:
 
 1. G0: CI and local checks.
 2. G1: the first cheap reviewer (DeepSeek).
-3. G2: Codex.
+3. G2: Codex, or its substitute when Codex is unavailable.
 4. Fold the findings of G1 and G2 into one push.
 5. G3: the deep review, once, on a stable head, for risky paths.
 6. G4: the model check (TLC) for rows that have a `model_row`.
@@ -155,6 +155,30 @@ A gate record (one JSON line, key `pr + head + gate`, written as an upsert):
 The server never merges, approves, marks ready, closes, pushes or mentions
 a reviewer bot. It does not repeat a paid request beyond its budget. It does
 not take a bus line or a record as a permission.
+
+## Substitute for Codex
+
+Codex can be unavailable for many reasons: the quota, a failed run, no answer in
+time (decision #16). This must not stop the pipeline. When the Codex record for
+the current head is `unavailable`, `cc-state` asks for a review from a
+substitute: a model from a short list (a decision model), for example a model
+of another vendor through the model gateway, or a Claude model.
+
+- The substitute record is a record of the gate `codex` with
+  `"substitute": true` and the real model name in `model`. The page shows
+  "codex (substitute: <model>)". It never shows as Codex itself.
+- The substitute is a different model from the first cheap reviewer, so that the
+  two passes are not one opinion twice. The list and its order are in the rules
+  of `cc-state`, with the budget of each line.
+- It has the same rights as Codex: a confirmed blocker vetoes. A `pass` of the
+  substitute counts for `ready_for_maintainer`.
+- The substitute never replaces the deep review, the model check or the CI.
+- A diff that is under embargo goes only to a Claude model or a local model,
+  never to an outside model. For such a diff the list holds only those.
+- A substitute that fails too gives `unavailable` for the gate, and the gate
+  stays `pending`. Nothing passes by default (property P3).
+- When Codex answers later on the same head, its record is added; both stay
+  in the log.
 
 ## When a head moves
 
@@ -230,7 +254,7 @@ A worker gets a diff and a SHA, not a token.
 
 | What is down | What happens |
 |---|---|
-| Codex quota | `unavailable`. Do not ask again that day. G3 is not blocked, but `ready` needs G2 or an explicit `n/a` with a reason from the maintainer. |
+| Codex quota, or Codex fails for any other reason | `unavailable` for Codex. The gate `codex` is filled by a substitute reviewer; the work does not wait for the next day. |
 | Budget of the cheap reviewer | The first pass goes to the free line, marked with its model. A stop line goes to the bus. |
 | A cloud session | Nothing is lost: facts are on GitHub. The lease ends by its time to live; the page shows `owner: expired`. |
 | The collector or its machine | The page shows "stale" after 60 s and `pipeline.state: stopped`. Agents go on by their own rules. No new gate requests. |
@@ -291,6 +315,6 @@ API answers for a small stack. It is done when:
 3. (Decided, #13: the first live claim wins; one time to live of 12 h.)
 4. (Decided: no stored `stacks.json`; the stacks are derived each cycle, see "Stacks and tasks".)
 5. (Decided, #15: verdicts of all three reviewers are carried by `patch_id` after a clean rebase; CI and TLC never.)
-6. When the Codex quota is gone: wait for the next day, or allow `n/a` with a reason for paths that are not risky?
+6. (Decided, #16: when Codex is unavailable a substitute reviewer runs; no waiting, no `n/a`.)
 7. Do we want separate GitHub identities per line (then the lease can be enforced), or does the lock stay cooperative?
 8. Is the TLC gate required only for rows that have a `model_row`, and does stack A wait for the model manifest?
