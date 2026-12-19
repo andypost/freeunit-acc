@@ -94,3 +94,55 @@ jobs:
       - name: Server log
         if: failure()
         run: cat "${{ runner.temp }}/control-serve.log" 2>/dev/null || true
+
+  # The static variant: a released FreeUnit serves the page with its `share`
+  # route.  The package is a release asset; its hash is pinned here and
+  # checked before it is installed.  The container is a throw-away Debian
+  # (the package is built for it), so unitd runs as root with no unit user.
+  static:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    container: debian:trixie-slim
+    env:
+      FREEUNIT_VERSION: 1.37.3
+      FREEUNIT_DEB_SHA256: f10d307ac52d53fea0c7dde473515b58c428aa5fbb98b7962f67f12bfd503773
+    steps:
+      - name: Tools
+        run: |
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends ca-certificates curl python3
+
+      - uses: actions/checkout@v7
+
+      - name: FreeUnit package
+        run: |
+          curl -fsSL -o freeunit.deb \
+            "https://github.com/freeunitorg/freeunit/releases/download/${FREEUNIT_VERSION}/freeunit_${FREEUNIT_VERSION}-1.trixie_amd64.deb"
+          echo "${FREEUNIT_DEB_SHA256}  freeunit.deb" | sha256sum -c -
+          apt-get install -y -qq --no-install-recommends ./freeunit.deb
+          unitd --version
+
+      - name: Start unitd with the static route
+        run: |
+          install -d -m 755 /srv/control/www /tmp/unit-state
+          cp assets/index.html assets/app.js assets/app.css /srv/control/www/
+          printf '{"version":1}' > /srv/control/www/state.json
+          unitd --control unix:/tmp/unit-control.sock --log /tmp/unit.log \
+            --pid /tmp/unit.pid --statedir /tmp/unit-state --tmpdir /tmp \
+            --user root --group root
+          for i in $(seq 1 50); do
+            test -S /tmp/unit-control.sock && break
+            sleep 0.2
+          done
+          curl -fsS --unix-socket /tmp/unit-control.sock -X PUT \
+            --data-binary @static/config.json http://localhost/config
+
+      - name: HTTP tests, core profile
+        run: |
+          CONTROL_URL=http://127.0.0.1:8080 \
+          CONTROL_STATE_FILE=/srv/control/www/state.json \
+          python3 -I -m unittest discover -s tests -v
+
+      - name: Router log
+        if: always()
+        run: cat /tmp/unit.log 2>/dev/null || true
