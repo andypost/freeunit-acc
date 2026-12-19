@@ -98,7 +98,7 @@ jobs:
   # The static variant: a released FreeUnit serves the page with its `share`
   # route.  The package is a release asset; its hash is pinned here and
   # checked before it is installed.  The container is a throw-away Debian
-  # (the package is built for it), so unitd runs as root with no unit user.
+  # (the package is built for it), so the daemon (freeunitd) runs as root.
   static:
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -120,7 +120,7 @@ jobs:
             "https://github.com/freeunitorg/freeunit/releases/download/${FREEUNIT_VERSION}/freeunit_${FREEUNIT_VERSION}-1.trixie_amd64.deb"
           echo "${FREEUNIT_DEB_SHA256}  freeunit.deb" | sha256sum -c -
           apt-get install -y -qq --no-install-recommends ./freeunit.deb
-          UNITD=$(dpkg -L freeunit | grep -E '/s?bin/unitd$' | head -n 1)
+          UNITD=/usr/sbin/freeunitd
           test -x "$UNITD"
           echo "UNITD=$UNITD" >> "$GITHUB_ENV"
           "$UNITD" --version
