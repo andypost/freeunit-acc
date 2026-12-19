@@ -316,5 +316,5 @@ API answers for a small stack. It is done when:
 4. (Decided: no stored `stacks.json`; the stacks are derived each cycle, see "Stacks and tasks".)
 5. (Decided, #15: verdicts of all three reviewers are carried by `patch_id` after a clean rebase; CI and TLC never.)
 6. (Decided, #16: when Codex is unavailable a substitute reviewer runs; no waiting, no `n/a`.)
-7. Do we want separate GitHub identities per line (then the lease can be enforced), or does the lock stay cooperative?
+7. (Decided, #17: no separate GitHub identities; the lock stays cooperative. Shared state may live in an artifact database, see #22.)
 8. Is the TLC gate required only for rows that have a `model_row`, and does stack A wait for the model manifest?
