@@ -1,0 +1,21 @@
+# Made-up records.  Real ones live in a private repository.
+- id: web-1
+  provider: Example Cloud
+  purpose: public site
+  owner: alice
+  price: 12
+  currency: EUR
+  per: month
+  payer: alice
+  renews: 2027-03-01
+  secret_at: password manager, entry "web-1"
+- id: build-1
+  provider: Example Cloud
+  purpose: builds and tests
+  owner: alice
+  price: 0
+  notes: free tier
+- id: bench-1
+  purpose: benchmarks
+  owner: bob
+  status: idle

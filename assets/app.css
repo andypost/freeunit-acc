@@ -27,7 +27,7 @@ body {
   font: 15px/1.5 system-ui, sans-serif;
 }
 main {
-  max-width: 60rem;
+  max-width: 80rem;
   margin: 0 auto;
   padding: 1.5rem max(1rem, env(safe-area-inset-right)) 3rem max(1rem, env(safe-area-inset-left));
 }
@@ -38,9 +38,10 @@ dt { color: var(--muted); }
 dd { margin: 0; overflow-wrap: anywhere; }
 .scroll { overflow-x: auto; }
 table { border-collapse: collapse; width: 100%; }
-th, td { text-align: left; padding: 0.4rem 0.6rem; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+th, td { text-align: left; padding: 0.4rem 0.6rem; border-bottom: 1px solid var(--line); overflow-wrap: break-word; }
 th { color: var(--muted); font-weight: 600; }
-.up, .running { color: var(--ok); }
-.busy, .stale { color: var(--warn); }
-.down, .stopped { color: var(--bad); }
+.up, .running, .ok { color: var(--ok); }
+.busy, .stale, .low { color: var(--warn); }
+.down, .stopped, .over { color: var(--bad); }
 #status.stale { color: var(--warn); }
+a { color: inherit; }

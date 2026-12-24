@@ -11,6 +11,7 @@ was closed when the project moved here.
 |---|---|---|---|
 | `static/` | FreeUnit's own `share` route serves the page and the state file; no application | none | [static/README.md](static/README.md) |
 | `component/` | one `wasi:http` component (WASI 0.2, Rust), the fallback | about 2 s, 112 KB | [component/](component/) |
+| `registry/` | builds a private `state.json` from lists of machines, services, access and spending | none (Python, PyYAML) | [registry/README.md](registry/README.md) |
 | `model/` | a TLA+ model of the intake pipeline, with mutants | about 16 s of TLC | [model/README.md](model/README.md) |
 
 The page, its script and its style are shared: `assets/`. The HTTP tests in
@@ -56,6 +57,13 @@ CONTROL_URL=http://127.0.0.1:8080 CONTROL_STATE_FILE=/srv/control/www/state.json
 See [static/README.md](static/README.md) for the static route and
 [component/README.md](component/README.md) for the component. Neither has a
 login: run them behind a network border or a proxy that checks the viewer.
+
+## Private instance
+
+The same page can show the machines, services, access and spending of its
+owner. Those records stay in a private repository and are shown by a separate
+instance on `127.0.0.1`; this repository has the code and made-up examples
+only. See [registry/README.md](registry/README.md).
 
 ## Documents
 

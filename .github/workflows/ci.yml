@@ -19,6 +19,18 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # The builder of the private state, on made-up records.
+  registry:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Tests
+        run: |
+          python3 -c 'import yaml' || pip install pyyaml
+          python3 registry/test_build.py -v
+
   build-test-sbom:
     runs-on: ubuntu-latest
     timeout-minutes: 10
