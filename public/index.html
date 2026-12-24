@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self' https://raw.githubusercontent.com; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<title>FreeUnit control center</title>
+<meta name="description" content="Public state of the FreeUnit project: the next release, its open items and checks, later milestones, fixed bugs and the formal model.">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<header class="band">
+<div class="in">
+<p class="top"><span>FreeUnit control center</span> <span id="user" data-raw hidden></span> <span id="status" role="status">Loading</span> <select id="lang" aria-label="Language" hidden></select></p>
+<h1 id="headline">Next release</h1>
+<div id="lamps" class="lamps"></div>
+<p id="lamps-note"></p>
+<dl id="figures" class="figures"></dl>
+</div>
+</header>
+<main class="in">
+<section>
+<h2 id="h-open">Still open</h2>
+<ul id="open" class="items"></ul>
+</section>
+<section>
+<h2>Later milestones</h2>
+<div id="later"></div>
+</section>
+<section>
+<h2 id="h-bugs">Fixed bugs</h2>
+<p id="bugs-note"></p>
+<div class="two">
+<div><h3>By kind</h3><ul id="by-class" class="bars"></ul></div>
+<div><h3>By part of the server</h3><ul id="by-component" class="bars"></ul></div>
+</div>
+</section>
+<section>
+<h2>Formal model</h2>
+<p id="model"></p>
+</section>
+<section>
+<h2>Not shown yet</h2>
+<p>Which agents are running, their queue and their stops. The program that would report this is not written yet, so the page has no data about it.</p>
+<p><a href="https://github.com/andypost/freeunit-acc/issues/1">Plan of the program</a></p>
+</section>
+</main>
+<footer class="in">
+<h2>Where the data comes from</h2>
+<ul id="sources" class="items"></ul>
+<p>A script reads public GitHub data and writes one file. Your browser loads that file from GitHub, and the page only displays it. Titles stay in the language of their authors.</p>
+<p class="links"><a href="https://github.com/andypost/freeunit-model/blob/state/state.json">The data file</a> <a href="https://github.com/andypost/freeunit-acc">Source code</a></p>
+</footer>
+<noscript><p class="in" data-raw>This page needs JavaScript. The same facts are in <a href="https://github.com/andypost/freeunit-model/blob/state/index.md">a plain page on GitHub</a>.</p></noscript>
+<script src="i18n.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

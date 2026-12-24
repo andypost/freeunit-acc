@@ -1,0 +1,68 @@
+{
+  "listeners": {
+    "127.0.0.1:8080": {
+      "pass": "routes"
+    }
+  },
+  "routes": [
+    {
+      "match": {
+        "uri": "/control"
+      },
+      "action": {
+        "return": 301,
+        "location": "/control/"
+      }
+    },
+    {
+      "match": {
+        "method": [
+          "GET",
+          "HEAD"
+        ],
+        "uri": [
+          "/control/",
+          "/control/app.js",
+          "/control/app.css",
+          "/control/state.json",
+          "/control/i18n.js",
+          "/control/lang/*.json"
+        ]
+      },
+      "action": {
+        "share": "/srv/freeunit-site$uri",
+        "response_headers": {
+          "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self' https://raw.githubusercontent.com; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+          "X-Content-Type-Options": "nosniff",
+          "Referrer-Policy": "no-referrer",
+          "Cache-Control": "no-cache"
+        }
+      }
+    },
+    {
+      "match": {
+        "uri": "/control/*",
+        "method": [
+          "GET",
+          "HEAD"
+        ]
+      },
+      "action": {
+        "return": 404
+      }
+    },
+    {
+      "match": {
+        "uri": "/control/*"
+      },
+      "action": {
+        "return": 405
+      }
+    },
+    {
+      "action": {
+        "return": 404
+      }
+    }
+  ]
+}

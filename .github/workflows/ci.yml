@@ -146,6 +146,42 @@ jobs:
           CONTROL_STATE_FILE=/srv/control/www/state.json \
           python3 -I -m unittest discover -s tests -v
 
+      # The public page lives in a folder of a site, so it has its own routes.
+      - name: Public page in the /control/ folder
+        run: |
+          install -d -m 755 /srv/freeunit-site/control
+          cp -r public/index.html public/app.js public/app.css public/i18n.js public/lang /srv/freeunit-site/control/
+          printf '{"version":1}' > /srv/freeunit-site/control/state.json
+          curl -fsS --unix-socket /tmp/unit-control.sock -X PUT \
+            --data-binary @public/config.json http://localhost/config
+          CONTROL_PUBLIC_URL=http://127.0.0.1:8080 python3 -I tests/test_public.py -v
+
+      - name: Public page behind an access key
+        run: |
+          apt-get install -y -qq --no-install-recommends jq openssl
+          install -d -m 755 /srv/freeunit-control/control /srv/freeunit-control/login/control
+          cp -r /srv/freeunit-site/control/* /srv/freeunit-control/control/
+          cp -r public/login/* public/i18n.js public/lang /srv/freeunit-control/login/control/
+          sed "s/@KEY@/$(openssl rand -hex 32)/" public/config.key.json |
+            curl -fsS --unix-socket /tmp/unit-control.sock -X PUT --data-binary @- http://localhost/config
+          CONTROL_SOCK=/tmp/unit-control.sock
+          export CONTROL_SOCK
+          CONTROL_KEY=$(public/control-key.sh renew admin)
+          CONTROL_KEY_TOOL=$PWD/public/control-key.sh
+          export CONTROL_KEY CONTROL_KEY_TOOL
+          CONTROL_PUBLIC_URL=http://127.0.0.1:8080 python3 -I tests/test_public.py -v
+
+      # A key made for this run signs in through the form of the page.
+      - name: Sign-in in a browser
+        run: |
+          apt-get install -y -qq --no-install-recommends chromium nodejs npm
+          curl -fsS -o /srv/freeunit-control/control/state.json \
+            https://raw.githubusercontent.com/andypost/freeunit-model/state/state.json
+          npm install --no-save --no-package-lock --ignore-scripts playwright-core@1.63.0
+          (umask 077; CONTROL_SOCK=/tmp/unit-control.sock public/control-key.sh add test-bot 1h > /tmp/bot-key)
+          CONTROL_PUBLIC_URL=http://localhost:8080 CONTROL_KEY_FILE=/tmp/bot-key CONTROL_USER=test-bot \
+            CHROMIUM=/usr/bin/chromium node tests/browser.js
+
       - name: Router log
         if: always()
         run: cat /tmp/unit.log 2>/dev/null || true
