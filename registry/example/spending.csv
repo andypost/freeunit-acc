@@ -1,0 +1,3 @@
+date,service,amount,currency,note
+2026-11-20,model-api,3.10,USD,review of a branch
+2026-12-20,model-api,17.25,USD,review of a release

@@ -1,0 +1,10 @@
+- id: model-api
+  provider: Example AI
+  purpose: code review by a model
+  owner: alice
+  per: use
+  cap: 20
+  cap_per: month
+  currency: USD
+  payer: alice
+  secret_at: password manager, entry "model-api"

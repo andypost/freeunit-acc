@@ -10,15 +10,15 @@
 <main>
 <h1>Control center</h1>
 <p id="status" role="status">Loading</p>
-<section aria-labelledby="h-pipeline">
+<section aria-labelledby="h-pipeline" hidden>
 <h2 id="h-pipeline">Pipeline</h2>
 <dl id="pipeline"></dl>
 </section>
-<section aria-labelledby="h-queue">
+<section aria-labelledby="h-queue" hidden>
 <h2 id="h-queue">Queue</h2>
 <dl id="queue"></dl>
 </section>
-<section aria-labelledby="h-agents">
+<section aria-labelledby="h-agents" hidden>
 <h2 id="h-agents">Agents</h2>
 <div class="scroll">
 <table>
@@ -27,10 +27,48 @@
 </table>
 </div>
 </section>
-<section aria-labelledby="h-stops">
+<section aria-labelledby="h-stops" hidden>
 <h2 id="h-stops">Stops</h2>
 <ul id="stops"></ul>
 </section>
+<section aria-labelledby="h-spend" hidden>
+<h2 id="h-spend">Spending</h2>
+<p id="fixed"></p>
+<div class="scroll">
+<table>
+<thead><tr><th>Service</th><th>This month</th><th>In all</th><th>Limit</th><th>State</th></tr></thead>
+<tbody id="spend"></tbody>
+</table>
+</div>
+</section>
+<section aria-labelledby="h-machines" hidden>
+<h2 id="h-machines">Machines</h2>
+<div class="scroll">
+<table>
+<thead><tr><th>Machine</th><th>Provider</th><th>Purpose</th><th>Status</th><th>Price</th><th>Paid by</th><th>Renews</th><th>Secret kept in</th><th>Notes</th></tr></thead>
+<tbody id="machines"></tbody>
+</table>
+</div>
+</section>
+<section aria-labelledby="h-services" hidden>
+<h2 id="h-services">Services</h2>
+<div class="scroll">
+<table>
+<thead><tr><th>Service</th><th>Provider</th><th>Purpose</th><th>Status</th><th>Price</th><th>Paid by</th><th>Renews</th><th>Secret kept in</th><th>Notes</th></tr></thead>
+<tbody id="services"></tbody>
+</table>
+</div>
+</section>
+<section aria-labelledby="h-access" hidden>
+<h2 id="h-access">Access</h2>
+<div class="scroll">
+<table>
+<thead><tr><th>Who</th><th>To</th><th>Rights</th><th>Through</th><th>Until</th><th>Notes</th></tr></thead>
+<tbody id="access"></tbody>
+</table>
+</div>
+</section>
+<p id="records" hidden><a id="records-link" rel="noreferrer">Change the records</a></p>
 </main>
 <script src="/app.js"></script>
 </body>
