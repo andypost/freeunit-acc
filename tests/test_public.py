@@ -41,8 +41,9 @@ class PublicFilesTest(unittest.TestCase):
         self.assertIsNone(re.search(r"<style|\sstyle=|\son[a-z]+=", page))
 
     def test_script_never_parses_the_state_as_markup(self):
-        self.assertIsNone(re.search(r"innerHTML|outerHTML|insertAdjacentHTML|document\.write|eval\(",
-                                    read("app.js")))
+        for name in ("app.js", "logs.js", "work.js"):
+            self.assertIsNone(re.search(r"innerHTML|outerHTML|insertAdjacentHTML|document\.write|eval\(",
+                                        read(name)), name)
 
     def test_every_text_has_every_language(self):
         langs = json.loads(read("lang/index.json"))
@@ -55,10 +56,14 @@ class PublicFilesTest(unittest.TestCase):
                 self.assertEqual(sorted(re.findall(r"{\w+}", key)),
                                  sorted(re.findall(r"{\w+}", value)), (code, key))
 
-        script = re.sub(r'" \+\s*"', "", read("app.js"))
+        script = re.sub(r'" \+\s*"', "", read("app.js") + read("logs.js") + read("work.js"))
         used = set(re.findall(r'\bT\("([^"]+)"', script))
         table = script[script.index("var WORDS"):script.index("};")]
         used |= set(re.findall(r'"[\w-]+": "([^"]+)"', table))
+        kinds = script[script.index("var KINDS"):]
+        used |= set(re.findall(r': "([^"]+)"', kinds[:kinds.index("};")]))
+        lists = script[script.index("var GROUPS"):]
+        used |= set(re.findall(r'", "([^"]+)"\]', lists[:lists.index("];")]))
         used |= set(re.findall(r'say\("([^"]+)"', read("login/login.js")))
         for page in ("index.html", "login/index.html"):
             page = re.sub(r"<(p|noscript)[^>]*data-raw>.*?</\1>|<!.*?>", "", read(page), flags=re.S)
@@ -91,7 +96,7 @@ class HttpTest(unittest.TestCase):
 @unittest.skipUnless(URL, "set CONTROL_PUBLIC_URL")
 class PublicHttpTest(HttpTest):
     def test_files(self):
-        for path, ctype in (("", "text/html"), ("app.js", "javascript"), ("app.css", "text/css"),
+        for path, ctype in (("", "text/html"), ("app.js", "javascript"), ("logs.js", "javascript"), ("work.js", "javascript"), ("app.css", "text/css"),
                             ("state.json", "application/json"),
                             ("i18n.js", "javascript"), ("lang/fr.json", "application/json")):
             status, headers, body = self.request("GET", "/control/" + path)
@@ -124,7 +129,7 @@ class KeyTest(HttpTest):
             status, _, body = self.request("GET", "/control/", key)
             self.assertEqual(status, 200)
             self.assertIn(b"Access key", body)
-            for path in ("app.js", "state.json", "/state.json", "%73tate.json", "index.html",
+            for path in ("app.js", "logs.js", "logs.json", "work.js", "work.json", "messages.json", "log/03.txt", "state.json", "/state.json", "%73tate.json", "index.html",
                          "../login/control/", "lang/../state.json", "lang/x.json",
                          "state.json?control_key=" + KEY):
                 self.assertEqual(self.request("GET", "/control/" + path, key)[0], 404, path)

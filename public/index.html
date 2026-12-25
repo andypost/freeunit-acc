@@ -15,47 +15,70 @@
 <p class="top"><span>FreeUnit control center</span> <span id="user" data-raw hidden></span> <span id="status" role="status">Loading</span> <select id="lang" aria-label="Language" hidden></select></p>
 <div id="versions" class="versions" role="group" aria-label="Version"></div>
 <h1 id="headline">Next release</h1>
-<div id="lamps" class="lamps"></div>
-<p id="lamps-note"></p>
-<dl id="counts" class="figures"></dl>
-<dl id="figures" class="figures"></dl>
+<ul class="signals">
+<li id="signal-date" hidden></li>
+<li id="signal-checks" hidden></li>
+<li id="signal-log" hidden></li>
+<li id="signal-work" hidden></li>
+</ul>
 </div>
 </header>
 <main class="in">
-<section>
-<h2 id="h-open">Still open</h2>
+<details class="part" id="open">
+<summary><h2 id="h-open">Still open</h2><span id="open-short"></span></summary>
+<div id="lamps" class="lamps"></div>
+<p id="lamps-note"></p>
+<dl id="counts" class="figures"></dl>
 <div id="lists"></div>
-</section>
-<section>
-<h2>Later milestones</h2>
+<dl id="figures" class="figures"></dl>
+</details>
+<details class="part" id="logs" hidden>
+<summary><h2>Logs</h2><span id="logs-short"></span></summary>
+<h3>Messages of the server</h3>
+<p id="log-note"></p>
+<div id="log-modes" class="choices" role="group" aria-label="What to show"></div>
+<div id="log-hours" class="choices" role="group" aria-label="Hour"></div>
+<div id="log-groups"></div>
+<pre id="log-lines" tabindex="0" role="region" aria-label="One hour of the log" hidden></pre>
+<div id="visits"></div>
+</details>
+<details class="part" id="work" hidden>
+<summary><h2>Threads and limits</h2><span id="work-short"></span></summary>
+<p id="work-note"></p>
+<div id="work-threads"></div>
+<h3>Limits of the agents</h3>
+<ul id="limits" class="threads"></ul>
+</details>
+<details class="part" id="milestones">
+<summary><h2>Later milestones</h2><span id="later-short"></span></summary>
 <div id="later"></div>
-</section>
-<section>
-<h2 id="h-bugs">Fixed bugs</h2>
+</details>
+<details class="part" id="bugs">
+<summary><h2>Fixed bugs</h2><span id="bugs-short"></span></summary>
 <p id="bugs-note"></p>
 <div class="two">
 <div><h3>By kind</h3><ul id="by-class" class="bars"></ul></div>
 <div><h3>By part of the server</h3><ul id="by-component" class="bars"></ul></div>
 </div>
-</section>
-<section>
-<h2>Formal model</h2>
-<p id="model"></p>
-</section>
-<section>
-<h2>Not shown yet</h2>
-<p>Which agents are running, their queue and their stops. The program that would report this is not written yet, so the page has no data about it.</p>
-<p><a href="https://github.com/andypost/freeunit-acc/issues/1">Plan of the program</a></p>
-</section>
-</main>
-<footer class="in">
-<h2>Where the data comes from</h2>
+</details>
+<details class="part" id="about">
+<summary><h2>Where the data comes from</h2></summary>
 <ul id="sources" class="items"></ul>
 <p>A script reads public GitHub data and writes one file. Your browser loads that file from GitHub, and the page only displays it. Titles stay in the language of their authors.</p>
 <p class="links"><a href="https://github.com/andypost/freeunit-model/blob/state/state.json">The data file</a> <a href="https://github.com/andypost/freeunit-acc">Source code</a></p>
-</footer>
+<h3>Formal model</h3>
+<p id="model"></p>
+<div id="not-shown">
+<h3>Not shown yet</h3>
+<p>Which agents are running, their queue and their stops. The program that would report this is not written yet, so the page has no data about it.</p>
+<p><a href="https://github.com/andypost/freeunit-acc/issues/1">Plan of the program</a></p>
+</div>
+</details>
+</main>
 <noscript><p class="in" data-raw>This page needs JavaScript. The same facts are in <a href="https://github.com/andypost/freeunit-model/blob/state/index.md">a plain page on GitHub</a>.</p></noscript>
 <script src="i18n.js"></script>
 <script src="app.js"></script>
+<script src="logs.js"></script>
+<script src="work.js"></script>
 </body>
 </html>

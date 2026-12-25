@@ -4,10 +4,10 @@
 // to the page with textContent only, and a link must point to GitHub.
 (function () {
   var LIVE = "https://raw.githubusercontent.com/andypost/freeunit-model/state/state.json";
+  var TITLES = LIVE.replace("state.json", "titles.json");
   var COPY = "state.json";
   var EVERY_MS = 300000;
   var TIMEOUT_MS = 15000;
-  var MAX_ROWS = 200;
   var DAY_MS = 86400000;
   var SVG = "http://www.w3.org/2000/svg";
 
@@ -25,6 +25,7 @@
   var shown = null;     // the state on the page
   var chosen = null;    // the version on the page
   var live = false;     // the last read of LIVE worked
+  var titles = {};      // by outside authors: number to title, text only
 
   function el(id) { return document.getElementById(id); }
 
@@ -52,7 +53,7 @@
     });
   }
 
-  function rows(value) { return Array.isArray(value) ? value.slice(0, MAX_ROWS) : []; }
+  function rows(value) { return Array.isArray(value) ? value : []; }
 
   function word(key) {
     return T(Object.prototype.hasOwnProperty.call(WORDS, key) ? WORDS[key] : key);
@@ -83,11 +84,51 @@
     return relative(-Math.round(min / 1440), "day");
   }
 
+  // Opens a part of the page and everything around it, and goes there.
+  function reveal(id) {
+    var box = el(id);
+    if (!box || box.tagName !== "DETAILS") { return; }
+    for (var node = box; node; node = node.parentElement) {
+      if (node.tagName === "DETAILS") { node.open = true; }
+    }
+    box.scrollIntoView();
+    box.querySelector("summary").focus({ preventScroll: true });
+  }
+
+  // One sign on the first screen.  The state is a shape and a word, too, never
+  // only a color: "good", "bad", "wait" or "none" (nothing is known).
+  function signal(name, state, value, note, part) {
+    var shapes = { good: "M3 9l4 4 8-9", bad: "M9 2v8M9 14v2", wait: "M9 3v6l4 3", none: "M3 9h12" };
+    var li = el("signal-" + name);
+    var svg = document.createElementNS(SVG, "svg");
+    var path = document.createElementNS(SVG, "path");
+    var a = make("a");
+    li.hidden = !state;
+    if (!state) { return; }
+    path.setAttribute("d", shapes[state]);
+    svg.setAttribute("viewBox", "0 0 18 18");
+    svg.setAttribute("aria-hidden", "true");
+    svg.appendChild(path);
+    a.href = "#" + part;
+    a.className = state;
+    a.appendChild(svg);
+    a.appendChild(make("b", value));
+    a.appendChild(document.createTextNode(" "));
+    a.appendChild(make("span", note));
+    // The same sign again: keep the node, so that the focus stays on it.
+    if (!li.firstChild || !li.firstChild.isEqualNode(a)) {
+      a.addEventListener("click", function (event) { event.preventDefault(); reveal(part); });
+      li.textContent = "";
+      li.appendChild(a);
+    }
+  }
+
   function item(i) {
     var li = make("li");
     li.appendChild(link(i.url, "#" + i.number));
     li.appendChild(make("span", i.type === "issue" ? T("issue") : i.draft ? T("draft PR") : T("PR"), "kind"));
-    li.appendChild(i.title ? make("span", i.title)
+    var title = i.title || titles[i.number];
+    li.appendChild(typeof title === "string" ? make("span", title)
       : make("span", T("title not shown: outside author"), "none"));
     return li;
   }
@@ -191,11 +232,8 @@
     a.href = "#g-" + g.id;
     a.setAttribute("aria-label", g.name + ": " + g.items.length);
     a.addEventListener("click", function (event) {
-      var box = el("g-" + g.id);
       event.preventDefault();
-      box.open = true;
-      box.scrollIntoView();
-      box.firstChild.focus({ preventScroll: true });
+      reveal("g-" + g.id);
     });
     dd.appendChild(a);
     div.appendChild(make("dt", g.name, g.lamp && "key " + g.lamp));
@@ -245,18 +283,30 @@
     if (stone && stone.due) {
       // Whole days between two UTC dates.
       var days = Math.round((Date.parse(stone.due) - Math.floor(Date.now() / DAY_MS) * DAY_MS) / DAY_MS);
-      figures.push(figure(T("Planned for {day}", { day: day(stone.due) }), relative(days, "day")));
+      signal("date", days < 0 ? "bad" : "wait", relative(days, "day"),
+        T("Planned for {day}", { day: day(stone.due) }), "open");
+    } else {
+      signal("date", null);
     }
 
     if (c) {
       var k = c.checks || {};
+      signal("checks", k.failed ? "bad" : k.pending ? "wait" : k.passed ? "good" : "none",
+        k.failed ? T("Failed: {n}", { n: k.failed }) : k.pending ? T("Running: {n}", { n: k.pending })
+          : k.passed ? T("Passed: {n}", { n: k.passed }) : T("No data"),
+        T("Checks of the candidate"), "open");
       figures.push(figure(c.draft ? T("Release candidate, draft") : T("Release candidate, ready for review"),
         "#" + c.number, c.url));
       figures.push(figure(
         T("Checks of the candidate. Passed: {passed}, running: {pending}, skipped: {skipped}", k),
         T("Failed: {n}", { n: k.failed }), null, k.failed ? "bad" : ""));
+    } else {
+      signal("checks", null);
     }
 
+    // The groups that are not empty, in words, for the closed part.
+    el("open-short").textContent = found.filter(function (g) { return g.items.length; })
+      .map(function (g) { return g.name + ": " + g.items.length; }).join(", ");
     fill("counts", found.map(count));
     fill("figures", figures);
     el("h-open").textContent = chosen ? T("What is in {version}", { version: chosen }) : T("Still open");
@@ -268,9 +318,9 @@
     var opened = {};
     el("later").querySelectorAll("details[open]").forEach(function (d) { opened[d.id] = true; });
 
-    fill("later", rows(state.milestones).filter(function (m) {
-      return above.indexOf(m.title) < 0;
-    }).map(function (m) {
+    var stones = rows(state.milestones).filter(function (m) { return above.indexOf(m.title) < 0; });
+    el("later-short").textContent = stones.map(function (m) { return m.title; }).join(", ");
+    fill("later", stones.map(function (m) {
       var open = rows(m.open);
       var box = make("details");
       var head = make("summary");
@@ -328,7 +378,7 @@
 
     later(state, release(state));
 
-    el("h-bugs").textContent = T("{n} fixed bugs since 2017", { n: bugs.fixed });
+    el("bugs-short").textContent = T("{n} fixed bugs since 2017", { n: bugs.fixed });
     fill("bugs-note", [
       T("Counted on {day}. Newer commits that are not sorted yet: {n}.",
         { day: day(bugs.as_of), n: bugs.unlabelled_commits }),
@@ -375,6 +425,18 @@
       .then(take);
   }
 
+  // These titles are not in the state file, because agents read that one.
+  function outside() {
+    return fetch(TITLES, { cache: "no-cache", signal: AbortSignal.timeout(TIMEOUT_MS) })
+      .then(function (response) { return response.ok ? response.json() : null; })
+      .then(function (file) {
+        if (!file || file.version !== 1 || JSON.stringify(file.titles) === JSON.stringify(titles)) { return; }
+        titles = file.titles;
+        if (shown) { render(shown); }
+      })
+      .catch(function () { /* the page says that a title is not shown */ });
+  }
+
   function fail() {
     if (!shown) {
       el("status").textContent = T("The data could not be loaded");
@@ -385,7 +447,7 @@
   function refresh() {
     return get(LIVE)
       .then(function () { live = true; }, function () { live = false; })
-      .then(function () { if (shown) { status(); } });
+      .then(function () { if (shown) { status(); } outside(); });
   }
 
   function tick() {
@@ -394,7 +456,13 @@
     });
   }
 
+  window.PAGE = { el: el, make: make, clock: clock, ago: ago, signal: signal };
+
   I18N.start().then(function () {
+    // A link from outside can name a part: /control/#logs.
+    var goal = function () { reveal(location.hash.slice(1)); };
+    window.addEventListener("hashchange", goal);
+    goal();
     I18N.on(function () {
       if (shown) { render(shown); status(); } else { fail(); }
     });

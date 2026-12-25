@@ -150,7 +150,7 @@ jobs:
       - name: Public page in the /control/ folder
         run: |
           install -d -m 755 /srv/freeunit-site/control
-          cp -r public/index.html public/app.js public/app.css public/i18n.js public/lang /srv/freeunit-site/control/
+          cp -r public/index.html public/app.js public/logs.js public/work.js public/app.css public/i18n.js public/lang /srv/freeunit-site/control/
           printf '{"version":1}' > /srv/freeunit-site/control/state.json
           curl -fsS --unix-socket /tmp/unit-control.sock -X PUT \
             --data-binary @public/config.json http://localhost/config
