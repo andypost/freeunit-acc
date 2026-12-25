@@ -11,6 +11,7 @@ was closed when the project moved here.
 |---|---|---|---|
 | `static/` | FreeUnit's own `share` route serves the page and the state file; no application | none | [static/README.md](static/README.md) |
 | `component/` | one `wasi:http` component (WASI 0.2, Rust), the fallback | about 2 s, 112 KB | [component/](component/) |
+| `public/` | a page for everybody with the public state of the project, for a folder of a site; its own page and state format | none | [public/README.md](public/README.md) |
 | `model/` | a TLA+ model of the intake pipeline, with mutants | about 16 s of TLC | [model/README.md](model/README.md) |
 
 The page, its script and its style are shared: `assets/`. The HTTP tests in
