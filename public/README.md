@@ -1,7 +1,8 @@
 # Public page
 
-A static page with the public state of FreeUnit: the next release with its
-open items and checks, the later milestones, the fixed bugs and the formal
+A static page with the public state of FreeUnit: a switch between the next
+release, the patch after it and the next minor release, each with what is in the
+backport, merged, open, in draft, and what has no milestone yet; the checks, the later milestones, the fixed bugs and the formal
 model. It is made for a folder of a site, for example `/control/`: every path
 in it is relative.
 
@@ -22,6 +23,10 @@ data is past its `stale_after` time.
 
 Never put another state file here, above all not the output of a private
 registry: without a key the folder is open to everybody.
+
+The counts of merged pull requests and of items with no milestone need
+`merged`, `backport` and `unsorted` in the state file. With an older file the
+page leaves those numbers out.
 
 ## Languages
 

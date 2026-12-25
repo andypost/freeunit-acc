@@ -23,6 +23,7 @@
   var T = I18N.t;
   var user = "";        // the name of the key
   var shown = null;     // the state on the page
+  var chosen = null;    // the version on the page
   var live = false;     // the last read of LIVE worked
 
   function el(id) { return document.getElementById(id); }
@@ -63,6 +64,12 @@
       { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
   }
 
+  function clock(text) {
+    var date = new Date(text);
+    return isNaN(date) ? T("no date") : date.toLocaleString(I18N.code === "en" ? "en-GB" : I18N.code,
+      { day: "numeric", month: "long", hour: "2-digit", minute: "2-digit", timeZoneName: "short" });
+  }
+
   function relative(n, unit) {
     return new Intl.RelativeTimeFormat(I18N.code, { numeric: unit === "day" ? "auto" : "always" })
       .format(n, unit);
@@ -94,50 +101,154 @@
     return div;
   }
 
+  // The next release, the patch after it even before it has a milestone, and
+  // the next milestone of another line: 1.37.4, 1.37.5, 1.38.
+  function versions(state) {
+    var next = state.next_release;
+    if (!next) { return []; }
+    var line = function (title) { return title.split(".").slice(0, 2).join("."); };
+    var parts = next.milestone.split(".");
+    var patch = parts.slice(0, 2).concat((Number(parts[2]) || 0) + 1).join(".");
+    var after = rows(state.milestones).map(function (m) { return m.title; }).filter(function (title) {
+      return title.localeCompare(next.milestone, "en", { numeric: true }) > 0
+        && line(title) !== line(next.milestone);
+    })[0];
+    return [next.milestone, patch].concat(after || []);
+  }
+
+  function tabs(state, names) {
+    fill("versions", names.map(function (name) {
+      var button = make("button", name);
+      button.type = "button";
+      button.setAttribute("aria-pressed", String(name === chosen));
+      button.addEventListener("click", function () {
+        chosen = name;
+        render(state);
+        el("versions").querySelector("[aria-pressed=true]").focus();
+      });
+      return button;
+    }));
+  }
+
+  function group(id, name, items, lamp) {
+    return { id: id, name: name, items: items, lamp: lamp };
+  }
+
+  // What the page counts for one version.  Every pull request and issue is in
+  // one group; the release candidate itself is in none.
+  function groups(state, stone, candidate) {
+    var list = [];
+    if (stone) {
+      var open = rows(stone.open).filter(function (o) { return o.number !== candidate; });
+      var pulls = open.filter(function (o) { return o.type !== "issue"; });
+      if (stone.backport) {
+        list.push(group("backport", T("In the backport"), rows(stone.backport), "done"));
+        list.push(group("merged", T("Merged, not in the backport yet"), rows(stone.merged), "wait"));
+      } else if (stone.merged) {
+        list.push(group("merged", T("Merged into master"), rows(stone.merged), "done"));
+      }
+      list.push(group("ready", T("Open, ready for review"),
+        pulls.filter(function (o) { return !o.draft; }), "ready"));
+      list.push(group("draft", T("Drafts"), pulls.filter(function (o) { return o.draft; }), "draft"));
+      list.push(group("issues", T("Open issues"),
+        open.filter(function (o) { return o.type === "issue"; }), "issue"));
+    }
+    if (state.unsorted) {
+      list.push(group("unsorted", T("Waiting for a version"), rows(state.unsorted), null));
+    }
+    return list;
+  }
+
+  function lists(found) {
+    var opened = {};
+    el("lists").querySelectorAll("details").forEach(function (d) { opened[d.id] = d.open; });
+    fill("lists", found.map(function (g) {
+      var box = make("details");
+      var head = make("summary");
+      var list = make("ul", null, "items");
+      box.id = "g-" + g.id;
+      box.open = !!opened[box.id];
+      head.appendChild(make("b", g.name));
+      head.appendChild(make("span", g.items.length));
+      box.appendChild(head);
+      if (g.id === "unsorted") {
+        box.appendChild(make("p", T("Open on GitHub with no milestone, so they belong to no version yet. " +
+          "Pull requests: {pulls}, issues: {issues}. The list is the same for every version.", {
+          pulls: g.items.filter(function (i) { return i.type !== "issue"; }).length,
+          issues: g.items.filter(function (i) { return i.type === "issue"; }).length })));
+      }
+      g.items.forEach(function (i) { list.appendChild(item(i)); });
+      box.appendChild(list);
+      return box;
+    }));
+  }
+
+  // A number at the top opens its list.
+  function count(g) {
+    var div = make("div");
+    var dd = make("dd");
+    var a = make("a", g.items.length);
+    a.href = "#g-" + g.id;
+    a.setAttribute("aria-label", g.name + ": " + g.items.length);
+    a.addEventListener("click", function (event) {
+      var box = el("g-" + g.id);
+      event.preventDefault();
+      box.open = true;
+      box.scrollIntoView();
+      box.firstChild.focus({ preventScroll: true });
+    });
+    dd.appendChild(a);
+    div.appendChild(make("dt", g.name, g.lamp && "key " + g.lamp));
+    div.appendChild(dd);
+    return div;
+  }
+
   function release(state) {
     var next = state.next_release;
     var last = state.latest_release || {};
     var figures = [figure(T("Latest release, {day}", { day: day(last.published_at) }), last.tag, last.url)];
+    var names = versions(state);
 
-    if (!next) {
-      el("headline").textContent = T("No release is planned");
-      el("h-open").textContent = T("Still open");
-      el("lamps-note").textContent = "";
-      fill("lamps", []);
-      fill("open", []);
-      fill("figures", figures);
-      return null;
-    }
+    if (names.indexOf(chosen) < 0) { chosen = names[0] || null; }
+    tabs(state, names);
 
-    var stone = rows(state.milestones).filter(function (m) { return m.title === next.milestone; })[0];
-    var open = rows(stone && stone.open);
-    var closed = Number(next.closed_items) || 0;
+    var stone = rows(state.milestones).filter(function (m) { return m.title === chosen; })[0];
+    var c = next && next.milestone === chosen ? next.candidate : null;
+    var found = groups(state, stone, c && c.number);
     var lamps = [];
-    var i;
+    var left = 0;
 
-    el("headline").textContent = next.open_items
-      ? T("FreeUnit {version}: {n} still open", { version: next.milestone, n: next.open_items })
-      : T("FreeUnit {version}: nothing left open", { version: next.milestone });
-
-    for (i = 0; i < Math.min(closed, 400); i++) { lamps.push(make("i")); }
-    open.forEach(function (o) {
-      var a = link(o.url, o.number);
-      a.title = o.title || "";
-      lamps.push(a);
+    found.forEach(function (g) {
+      if (!g.lamp) { return; }
+      if (g.lamp !== "done" && g.lamp !== "wait") { left += g.items.length; }
+      g.items.forEach(function (o) {
+        var a = link(o.url, g.lamp === "done" ? "" : o.number);
+        a.className = g.lamp;
+        a.title = "#" + o.number + (o.title ? " " + o.title : "");
+        // The lists hold the same links, so only they are in the tab order.
+        a.tabIndex = -1;
+        a.setAttribute("aria-hidden", "true");
+        lamps.push(a);
+      });
     });
     fill("lamps", lamps);
-    el("lamps-note").textContent = 
-      T("Each light is an issue or pull request of {version}. Closed: {closed}, open: {open}.",
-        { version: next.milestone, closed: closed, open: next.open_items });
 
-    if (next.due) {
+    el("headline").textContent = !chosen ? T("No release is planned")
+      : !stone ? T("FreeUnit {version}: no milestone yet", { version: chosen })
+      : left ? T("FreeUnit {version}: {n} still open", { version: chosen, n: left })
+      : T("FreeUnit {version}: nothing left open", { version: chosen });
+    el("lamps-note").textContent = !chosen ? ""
+      : (stone ? T("Each light is a pull request or an issue of {version}.", { version: chosen })
+        : T("GitHub has no milestone {version}, so nothing can be sorted into it.", { version: chosen }))
+        + " " + T("Read from GitHub: {time}.", { time: clock(state.generated_at) });
+
+    if (stone && stone.due) {
       // Whole days between two UTC dates.
-      var left = Math.round((Date.parse(next.due) - Math.floor(Date.now() / DAY_MS) * DAY_MS) / DAY_MS);
-      figures.push(figure(T("Planned for {day}", { day: day(next.due) }), relative(left, "day")));
+      var days = Math.round((Date.parse(stone.due) - Math.floor(Date.now() / DAY_MS) * DAY_MS) / DAY_MS);
+      figures.push(figure(T("Planned for {day}", { day: day(stone.due) }), relative(days, "day")));
     }
 
-    if (next.candidate) {
-      var c = next.candidate;
+    if (c) {
       var k = c.checks || {};
       figures.push(figure(c.draft ? T("Release candidate, draft") : T("Release candidate, ready for review"),
         "#" + c.number, c.url));
@@ -146,18 +257,19 @@
         T("Failed: {n}", { n: k.failed }), null, k.failed ? "bad" : ""));
     }
 
+    fill("counts", found.map(count));
     fill("figures", figures);
-    el("h-open").textContent = T("Still open in {version}", { version: next.milestone });
-    fill("open", open.length ? open.map(item) : [make("li", T("Nothing"))]);
-    return next.milestone;
+    el("h-open").textContent = chosen ? T("What is in {version}", { version: chosen }) : T("Still open");
+    lists(found);
+    return names;
   }
 
-  function later(state, current) {
+  function later(state, above) {
     var opened = {};
     el("later").querySelectorAll("details[open]").forEach(function (d) { opened[d.id] = true; });
 
     fill("later", rows(state.milestones).filter(function (m) {
-      return m.title !== current;
+      return above.indexOf(m.title) < 0;
     }).map(function (m) {
       var open = rows(m.open);
       var box = make("details");
@@ -245,6 +357,8 @@
       throw new Error("unknown format");
     }
     if (shown && Date.parse(state.generated_at) < Date.parse(shown.generated_at)) { return; }
+    // A file from before "unsorted" has no lists of merged pull requests.
+    if (shown && shown.unsorted && !state.unsorted) { return; }
     render(state);
     shown = state;
   }
