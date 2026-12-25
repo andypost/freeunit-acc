@@ -106,6 +106,51 @@ const tests = {
     await page.getByRole("heading", { name: words.uk["Later milestones"] }).waitFor();
   },
 
+  async "the version switch counts every item once"(page) {
+    const pull = (number, draft) => ({ number, type: "pull", title: "t" + number, draft,
+      url: "https://github.com/freeunitorg/freeunit/pull/" + number });
+    const issue = (number) => ({ ...pull(number, false), type: "issue" });
+    const milestone = (title, open, merged, backport) => ({ title, due: null, open, merged, backport,
+      url: "https://github.com/freeunitorg/freeunit/milestone/1" });
+    let milestones = [
+      milestone("9.7.4", [pull(9, true), pull(8, true), pull(7, false)], [pull(3, false)], [pull(2, false), pull(1, false)]),
+      milestone("9.8", [pull(12, true), issue(11)], [pull(10, false)], null),
+      milestone("9.8.1", [], [], null), milestone("9.10", [issue(20)], [], null)];
+    let unsorted = [pull(31, true), issue(30)];
+    await page.route(LIVE, async (route) => {
+      const state = await (await page.request.get(url + "state.json")).json();
+      Object.assign(state, { generated_at: "2099-01-01T00:00:00Z", milestones, unsorted,
+        next_release: { milestone: "9.7.4", due: null, branch: "9.7", open_items: 3, closed_items: 3,
+          candidate: { number: 9, draft: true, checks: {}, url: pull(9).url } } });
+      await route.fulfill({ json: state, headers: { "access-control-allow-origin": "*" } });
+    });
+    await signIn(page);
+    const show = async (version) => {
+      await page.getByRole("button", { name: version, exact: true }).click();
+      return page.locator("#counts > div").evaluateAll((all) => all.map((d) => d.innerText.split("\n").sort().join(" ")));
+    };
+    await page.getByRole("button", { name: "9.7.4" }).waitFor();
+    assert.deepEqual(await page.locator("#versions button").allTextContents(), ["9.7.4", "9.7.5", "9.8"]);
+    assert.deepEqual(await show("9.7.4"), ["2 In the backport", "1 Merged, not in the backport yet",
+      "1 Open, ready for review", "1 Drafts", "0 Open issues", "2 Waiting for a version"]);
+    assert.match(await page.locator("#headline").textContent(), /9\.7\.4: 2 still open/);
+    assert.deepEqual(await show("9.7.5"), ["2 Waiting for a version"]);
+    assert.match(await page.locator("#headline").textContent(), /9\.7\.5: no milestone yet/);
+    assert.deepEqual(await show("9.8"), ["1 Merged into master", "0 Open, ready for review", "1 Drafts",
+      "1 Open issues", "2 Waiting for a version"]);
+    assert.deepEqual(await page.locator("#later b").allTextContents(), ["9.8.1", "9.10"]);
+    await page.getByRole("link", { name: "Drafts: 1" }).click();
+    assert.ok(await page.locator("#g-draft .items").getByText("t12").isVisible());
+
+    // A state file from before these fields.
+    milestones = milestones.map(({ merged, backport, ...old }) => old);
+    unsorted = undefined;
+    await page.route("**/control/state.json", (route) => route.abort());
+    await page.reload();
+    await page.getByRole("button", { name: "9.7.4" }).waitFor();
+    assert.deepEqual(await show("9.7.4"), ["1 Open, ready for review", "1 Drafts", "0 Open issues"]);
+  },
+
   async "a phone needs no sideways scroll"(page) {
     await page.setViewportSize({ width: 360, height: 700 });
     await signIn(page);
