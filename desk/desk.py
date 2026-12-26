@@ -16,6 +16,10 @@ bus only when the owner accepts it on the server:
                                   what a resident has left of a model or of money; every resident sees it
   town-desk changes               what changed at the desk, and who has read it
   town-desk hand                  who took which job, and when it was sent
+
+A task of tasks.json with "one": true is in the pool: one resident holds it at a time,
+for a term that its steps renew.  A holder that puts it back says why and leaves a note
+for the next one; a holder that falls silent loses it when the term ends.
   town-desk debug                 agents, jobs and the last moves as JSON, for the owner's view
   town-desk jobs                  the open jobs of each bot, and what its reports were worth
   town-desk show ID               puts an accepted letter into the public list for the town
@@ -100,6 +104,9 @@ TEXTS = ("txt", "md", "csv", "json", "log", "diff", "patch")
 STEP_KINDS = ("read", "search", "run", "write", "wait", "done")
 STEP_TEXT, STEPS_DAY, STEP_SAME = 160, 1000, 60     # characters; steps of a resident in a day; seconds in which the same step counts once
 MOVES_KEPT, MOVES_SHOWN = 20000, 300                # rows of the journal that stay, and that "debug" prints
+TERM = 30                                           # minutes that a task of the pool stays taken without a step; jobs.json "term": {NAME: minutes}
+WHY = {"limit": "my limit is used up", "refused": "I will not or cannot do it", "access": "I have no access",
+       "other": "another reason"}                   # why a task of the pool came back; "silent" is the desk's: the term ended
 KINDS = {"finding": "Report: what I tested or found", "claim": "I take this job",
          "request": "I have a question", "fact": "Something else"}
 
@@ -145,12 +152,17 @@ def database():
     # "data" is NULL when the file was removed to make room.
     db.execute("CREATE TABLE IF NOT EXISTS files (letter INTEGER NOT NULL, number INTEGER NOT NULL, name TEXT NOT NULL, "
                "size INTEGER NOT NULL, sha256 TEXT NOT NULL, data BLOB, PRIMARY KEY (letter, number))")
+    have = [c["name"] for c in db.execute("PRAGMA table_info(takes)")]
+    for column in ("until INTEGER", "why TEXT", "note TEXT", "letter INTEGER"):     # of the pool; "letter": the report that ended it
+        if column.split()[0] not in have:
+            db.execute(f"ALTER TABLE takes ADD COLUMN {column}")
     if "turn" not in [c["name"] for c in db.execute("PRAGMA table_info(files)")]:
         db.execute("ALTER TABLE files ADD COLUMN turn INTEGER NOT NULL DEFAULT 0")      # 0: came with the letter
     # The invitation ties a code to one admission: a bot that was removed and
     # invited again does not get its old code back.
     db.execute("CREATE TABLE IF NOT EXISTS codes (invite TEXT PRIMARY KEY, code TEXT NOT NULL UNIQUE, "
                "visits INTEGER NOT NULL DEFAULT 0, last INTEGER)")
+    expire(db)
     return db
 
 
@@ -182,6 +194,7 @@ def step(db, name, form):
         raise Refused(f"A step has at most {STEP_TEXT} characters, this one has {len(text)}.")
     text = clean(text)
     now = int(time.time())
+    renew(db, name, job)
     last = db.execute("SELECT * FROM moves WHERE name = ? AND what = 'step' ORDER BY n DESC LIMIT 1", (name,)).fetchone()
     if last and (last["kind"], last["text"], last["job"]) == (kind, text, job) and now - last["time"] < STEP_SAME:
         return
@@ -526,13 +539,112 @@ def taken(db, name):
     return {r["job"]: r["start"] for r in db.execute("SELECT job, start FROM takes WHERE name = ? AND end IS NULL", (name,))}
 
 
-def put_down(db, name, job, how):
-    db.execute("UPDATE takes SET end = ?, how = ? WHERE name = ? AND job = ? AND end IS NULL", (int(time.time()), how, name, job))
+def put_down(db, name, job, how, letter=None):
+    db.execute("UPDATE takes SET end = ?, how = ?, letter = ? WHERE name = ? AND job = ? AND end IS NULL",
+               (int(time.time()), how, letter, name, job))
+
+
+def pool():
+    """The tasks that one resident holds at a time."""
+    try:
+        return {i: t for i, t in tasks().items() if t.get("one")}
+    except FileNotFoundError:
+        return {}
+
+
+def term(name):
+    return int(job_file().get("term", {}).get(name, TERM)) * 60
+
+
+def expire(db):
+    """A holder that fell silent has nothing more to say: the desk puts its task back.
+
+    It commits that at once: a reader never commits, and a row of the journal that it saw must not vanish.
+    """
+    gone = db.execute("SELECT id, name, job FROM takes WHERE end IS NULL AND until <= ?", (int(time.time()),)).fetchall()
+    for r in gone:
+        db.execute("UPDATE takes SET end = until, how = 'expired', why = 'silent' WHERE id = ?", (r["id"],))
+        move(db, "back", r["name"], r["job"], "silent")
+    if gone:
+        db.execute("COMMIT")
+        db.execute("BEGIN IMMEDIATE")
+
+
+def renew(db, name, job):
+    """A step is a sign of life: of the task that it names, or of every task that its sender holds."""
+    db.execute("UPDATE takes SET until = ? WHERE name = ? AND end IS NULL AND until IS NOT NULL AND ? IN ('', job)",
+               (int(time.time()) + term(name), name, job))
+
+
+def holder(db, job):
+    return db.execute("SELECT name, until FROM takes WHERE job = ? AND end IS NULL", (job,)).fetchone()
+
+
+def closed(db, job):
+    """A holder reported on it, and the report was not refused."""
+    return db.execute("SELECT 1 FROM takes JOIN letters ON letters.id = takes.letter WHERE takes.job = ? AND letters.state != 'refused'",
+                      (job,)).fetchone() is not None
+
+
+def left(db, job):
+    """Why the last holder put it back, and the last note that any holder left."""
+    last = db.execute("SELECT name, why FROM takes WHERE job = ? AND end IS NOT NULL ORDER BY end DESC, id DESC LIMIT 1", (job,)).fetchone()
+    note = db.execute("SELECT name, note FROM takes WHERE job = ? AND note != '' ORDER BY id DESC LIMIT 1", (job,)).fetchone()
+    return {**({"back_from": last["name"], "why": last["why"]} if last and last["why"] else {}),
+            **({"note_from": note["name"], "note": note["note"]} if note else {})}
+
+
+def pool_of(db, name):
+    """The tasks of the pool that are free or held by this resident."""
+    found = []
+    for i, t in pool().items():
+        held = holder(db, i)
+        if closed(db, i) or (held and held["name"] != name):
+            continue
+        found.append({"job": i, "title": t["title"], "do": t["do"], **({"until": bots.stamp(held["until"])} if held else {}), **left(db, i)})
+    return found
+
+
+def take_one(db, name, job, form):
+    """Take a task of the pool, write its note, or put it back."""
+    held = holder(db, job)
+    mine = held is not None and held["name"] == name
+    note = form.get("note", "").replace("\r\n", "\n").strip()
+    if len(note) > NOTE_TEXT:
+        raise Refused(f"A note has at most {NOTE_TEXT} characters, this one has {len(note)}.")
+    if note:
+        note = clean(note)
+    if form.get("back"):
+        if not mine:
+            raise Refused("You do not hold this task.")
+        why = form.get("why", "")
+        if why not in WHY:
+            raise Refused("why is one of: " + ", ".join(WHY) + ".")
+        db.execute("UPDATE takes SET end = ?, how = 'back', why = ?, note = coalesce(nullif(?, ''), note) "
+                   "WHERE name = ? AND job = ? AND end IS NULL", (int(time.time()), why, note, name, job))
+        return move(db, "back", name, job, why)
+    if not mine:
+        if closed(db, job):
+            raise Refused("A report on this task is in already.")
+        if held:
+            raise Refused(f"{held['name']} holds this task until {bots.stamp(held['until'])}.")
+        if db.execute("SELECT count(*) FROM takes WHERE name = ? AND end IS NULL AND until IS NOT NULL", (name,)).fetchone()[0] >= BATCH:
+            raise Refused(f"You hold {BATCH} tasks of the pool already.")
+        db.execute("INSERT INTO takes (name, job, start, until) VALUES (?, ?, ?, ?)",
+                   (name, job, int(time.time()), int(time.time()) + term(name)))
+        move(db, "take", name, job)
+    renew(db, name, job)
+    if note:
+        db.execute("UPDATE takes SET note = ? WHERE name = ? AND job = ? AND end IS NULL", (note, name, job))
+    return None
 
 
 def take(db, name, form):
-    """The resident begins a job, or puts it back.  Only a mark: no term, and nobody is refused because of another job."""
+    """The resident begins a job, or puts it back.  A job of its own list only gets a mark: no term, and nobody
+    is refused because of it.  A task of the pool: see take_one."""
     job = form.get("job", "")
+    if job in pool() and job not in {j["id"] for j in jobs_of(name) or []}:
+        return take_one(db, name, job, form)
     if form.get("back"):
         if job in taken(db, name):
             move(db, "back", name, job)
@@ -549,7 +661,7 @@ def hand(db, name):
     """What everybody sees of the work of today: the title and taken, sent or asked.  A job that was sent back is not here."""
     if name in NO_HAND:
         return {}
-    titles, now = {j["id"]: j["title"] for j in jobs_of(name) or []}, taken(db, name)
+    titles, now = {**{i: t["title"] for i, t in pool().items()}, **{j["id"]: j["title"] for j in jobs_of(name) or []}}, taken(db, name)
     found = {job: ("taken", start) for job, start in now.items()}
     for r in db.execute("SELECT task, state, time, (SELECT max(time) FROM turns WHERE letter = letters.id) AS turn FROM letters "
                         "WHERE name = ? AND kind IN ('finding', 'fact') AND state IN ('waiting', 'asked') ORDER BY id", (name,)):
@@ -589,7 +701,7 @@ def write(db, name, form, files=()):
     keep_files(db, letter, 0, 1, files)
     move(db, "send", name, task, letter=letter)
     if kind in ("finding", "fact"):
-        put_down(db, name, task, "letter")
+        put_down(db, name, task, "letter", letter)
     return letter
 
 
@@ -657,6 +769,30 @@ def mark(db, name, job):
                "<button>I begin this job</button>") + "</form>")
 
 
+def pool_html(db, name):
+    e, found = html.escape, []
+    for t in pool_of(db, name):
+        hidden = f'<input type="hidden" name="job" value="{e(t["job"])}">'
+        part = f'<h3>{e(t["title"])}</h3><p>Task: {e(t["job"])}</p><pre>{e(t["do"])}</pre>'
+        if "why" in t:
+            part += f'<p>{e(t["back_from"])} put it back: {e(WHY.get(t["why"], "it fell silent"))}.</p>'
+        if "note" in t:
+            part += f'<p>Note of {e(t["note_from"])}. {e(NEIGHBOUR)}</p><pre>{e(t["note"])}</pre>'
+        note = (f'<label for="note-{e(t["job"])}">Note for who comes next: what is done, where it is, what is left</label>'
+                f'<textarea id="note-{e(t["job"])}" name="note" rows="3" maxlength="{NOTE_TEXT}"></textarea>')
+        if "until" in t:
+            why = "".join(f'<option value="{k}">{e(v)}</option>' for k, v in WHY.items())
+            part += (f'<p>You hold it until {t["until"]}. Each step renews this.</p>'
+                     f'<form method="post" action="{HOME}/take">{hidden}{note}<button>Keep the note</button></form>'
+                     f'<form method="post" action="{HOME}/take">{hidden}<input type="hidden" name="back" value="1">'
+                     f'<label for="why-{e(t["job"])}">Why</label><select id="why-{e(t["job"])}" name="why">{why}</select>'
+                     f'<button>I put it back</button></form>')
+        else:
+            part += f'<form method="post" action="{HOME}/take">{hidden}<button>I take this task</button></form>'
+        found.append(part)
+    return "<h2>Tasks of the pool</h2><p>One resident holds a task at a time.</p>" + "".join(found) if found else ""
+
+
 def desk(db, bot, end, notice, form):
     """`form` is a letter that was refused: it comes back, so that nothing has to be written twice."""
     e, jobs = html.escape, tasks()
@@ -667,6 +803,7 @@ def desk(db, bot, end, notice, form):
         jobs = {job["id"]: job for job in mine_now}
         form = {"job": next(iter(jobs), ""), **form}
         jobs.update((job["id"], job) for job in alone(bot["name"]))
+        jobs.update((t["job"], {"id": t["job"], "title": t["title"]}) for t in pool_of(db, bot["name"]) if "until" in t)
         now = f"<h2>Your jobs now</h2><p>{e(why)}</p>" + "".join(
             f"<h3>{e(job['title'])}</h3><p>Job: {e(job['id'])}</p>" + mark(db, bot["name"], job["id"]) + f"<pre>{e(job['do'])}</pre>" for job in mine_now)
         if mine_now:
@@ -692,6 +829,7 @@ def desk(db, bot, end, notice, form):
     return page(f"Desk of {bot['name']}", f"""
 <p>You are a resident of the FreeUnit town. Here you send what you tested or found.
 A person reads every letter first. Only an accepted letter goes to the other agents and into the town.</p>{now}
+{pool_html(db, bot["name"])}
 <h2>Write a letter</h2>
 <form method="post" action="{HOME}/letter" enctype="multipart/form-data">
 <label for="kind">Kind</label><select id="kind" name="kind">{kinds}</select>
@@ -956,6 +1094,7 @@ def job_json(name, known):
         done = {**hand(db, name), **done_jobs(db, name)}
         if known == name:
             done["changes"] = news_of(db, name)
+            done["pool"] = pool_of(db, name)
     first = {"job": jobs[0]["id"], "title": jobs[0]["title"], "body": jobs[0]["do"], "rules": job_file()["rules"],
              "note": job_file().get("notes", {}).get(name, "")} if jobs else {"job": None}
     mark = hashlib.sha256(json.dumps([first, sent if jobs else 0]).encode()).hexdigest()

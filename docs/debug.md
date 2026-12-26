@@ -51,7 +51,7 @@ send one step by hand: `step.py wait test` prints why it was not sent.
 One row for each move: `n` (only grows), `at`, `what`, `bot`, and where it
 applies `id` (the job), `kind`, `text`, `letter`, `to`, `note`, `reply_to`.
 `what` is `step`, `take`, `back`, `send`, `add`, `ask`, `accept`, `refuse` or
-`note`. A reader skips what it does not know. No title and no text of a letter
+`note`. A reader skips what it does not know. A `back` of a task of the pool carries its reason in `kind`. No title and no text of a letter
 or a note is in the journal. The newest 20000 rows stay.
 
 ## The view
