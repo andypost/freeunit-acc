@@ -99,3 +99,5 @@ the database, keys or letters. On 2026-12-26 they were the files running on the
 server (sha256 of `desk.py` starts `8fc2ca0b`, of `bots.py` `42681382`),
 with the fixes that the tests of the class `Owner` check. The server can move
 ahead of this copy.
+One later change is only here and not on the server: the `since=` of
+`/control/bot/changes` takes 9 digits, like a letter number, and not 6.

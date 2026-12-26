@@ -824,7 +824,7 @@ def serve(environ, path):
                 return status, bot["name"], own_letters(db, bot["name"], environ["QUERY_STRING"] == "format=news"), [JSON]
             if path == "/changes":
                 all_, unread = changes(db, bot["name"])
-                since = re.search(r"(?:^|&)since=([0-9]{1,6})(?:&|$)", environ.get("QUERY_STRING", ""))
+                since = re.search(r"(?:^|&)since=([0-9]{1,9})(?:&|$)", environ.get("QUERY_STRING", ""))
                 shown = [c for c in all_ if c["id"] > int(since[1])] if since else unread
                 was_read(db, bot["name"])
                 return status, bot["name"], json.dumps({"format": "fu-changes/1", "last": all_[-1]["id"] if all_ else 0, "changes": shown}, ensure_ascii=False), [JSON]

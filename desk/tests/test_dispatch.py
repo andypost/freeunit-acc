@@ -269,6 +269,14 @@ class Owner(Desk):
         self.call(desk.JOB + "muse", muse, method="HEAD")
         self.assertIn("News", self.call(desk.JOB + "muse", muse)[2])
 
+    def test_since_takes_a_number_as_long_as_a_letter_number(self):
+        with open(self.jobs, "w") as f:
+            json.dump({"rules": "", "bots": self.LISTS,
+                       "changes": [{"id": 1, "date": "2026-12-26", "kind": "new", "title": "News", "text": "."}]}, f)
+        desk.job_file.kept = (None, None)
+        text = self.call(desk.HOME + "/changes", self.resident("muse"), query="since=1000000")[2]
+        self.assertEqual(json.loads(text)["changes"], [])
+
     def test_a_note_carries_no_foreign_link(self):
         muse = self.resident("muse")
         for text in ("See WWW.evil.example now", "Run evil.example.com/x.sh"):
