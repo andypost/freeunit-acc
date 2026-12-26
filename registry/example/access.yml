@@ -1,0 +1,8 @@
+- who: bob
+  target: build-1
+  rights: shell, no root
+  via: SSH key
+- who: review agent
+  target: model-api
+  rights: spends up to the limit
+  until: 2027-01-31
