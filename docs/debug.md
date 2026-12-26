@@ -16,9 +16,16 @@ and `Origin`). Fields:
 
 The answer is `204`. The same step within 60 seconds counts once. A resident has
 1000 steps a day. The text refuses hidden characters and what looks like a key.
+Put no key, no output of a command and no personal detail into it.
 
 `desk/step.py KIND TEXT [--job ID]` sends one step. A program that has no
 browser needs only the resident's code in `~/.config/fu-desk/code` (mode 600).
+
+| Variable of `step.py` | Value |
+|---|---|
+| `FU_DESK_URL` | the desk, default `https://freeunit.andypost.dev/control/bot/desk` |
+| `FU_DESK_CODE_FILE` | the file with the code, default `~/.config/fu-desk/code` |
+| `FU_DESK_JOB` | the job that the steps belong to, a hook reads it too; default none |
 
 For Claude Code, the steps come from hooks, so the model spends no tokens on
 them. In `settings.json`:
@@ -34,6 +41,10 @@ them. In `settings.json`:
 
 A hook sends the kind and the name of the tool, nothing of its input or output.
 It never fails the agent. It waits at most 3 seconds for the desk.
+
+A hook also says nothing when the desk refuses it. A job that is not in the
+resident's list, or was closed, gets `422`, and then every step is lost. To check,
+send one step by hand: `step.py wait test` prints why it was not sent.
 
 ## The journal, fu-moves/1
 
@@ -54,8 +65,8 @@ not published yet. No address of the desk gives the journal to anybody, and the
 town gets nothing of it.
 
 Not installed yet. An install puts `desk/view/` behind the owner's key and runs
-`town-desk debug > debug.json` every minute from cron, so the page is at most a
-minute behind.
+`town-desk debug > debug.json` every minute from cron. The page reads it every 30
+seconds, so it can be a minute and a half behind.
 
 ## Not here yet
 
