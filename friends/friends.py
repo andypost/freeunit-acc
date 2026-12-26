@@ -410,15 +410,18 @@ def stop_bots(number):
 
 def activity(name):
     """When the bot last did something at the desk, and how many letters it sent in a day.  None: not known."""
-    found = []
-    for path, query, values in ((bots.file_of("journal"), "SELECT max(time) FROM moves WHERE name = ?", (name,)),
-                                (bots.DB, "SELECT count(*) FROM letters WHERE name = ? AND time > ?", (name, now() - DAY))):
+    def one(path, query, values):
         try:
             with closing(sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=1)) as db:
-                found.append(db.execute(query, values).fetchone()[0])
+                return db.execute(query, values).fetchone()[0]
         except sqlite3.Error:
-            found.append(None)
-    return found
+            return None
+
+    # The journal is younger than some bots and keeps a limited number of lines, so letters count too.
+    seen = [one(bots.file_of("journal"), "SELECT max(time) FROM moves WHERE name = ?", (name,)),
+            one(bots.DB, "SELECT max(time) FROM letters WHERE name = ?", (name,))]
+    today = one(bots.DB, "SELECT count(*) FROM letters WHERE name = ? AND time > ?", (name, now() - DAY))
+    return max((t for t in seen if t), default=None), today
 
 
 def bot_action(db, owner, form):

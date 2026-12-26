@@ -345,6 +345,25 @@ class Test(unittest.TestCase):
             self.owner.ask()
             self.assertIn("срок вышел", self.owner.text)
 
+    def test_bots_of_an_older_desk_are_the_owners(self):
+        """The one file of a desk from before the split, as on the server today."""
+        now = friends.now()
+        with closing(friends.sqlite3.connect(bots.DB)) as db, db:
+            db.execute("CREATE TABLE bots (name TEXT PRIMARY KEY, final_end INTEGER NOT NULL, invite TEXT NOT NULL UNIQUE, "
+                       "invite_end INTEGER NOT NULL, key TEXT, key_end INTEGER, next TEXT, next_end INTEGER, old TEXT, warning TEXT)")
+            for name in ("muse", "grok"):
+                db.execute("INSERT INTO bots (name, final_end, invite, invite_end, key) VALUES (?, ?, ?, 0, 'k')",
+                           (name, now + friends.DAY, name))
+            db.execute("CREATE TABLE letters (name TEXT, time INTEGER)")
+            db.execute("INSERT INTO letters VALUES ('muse', ?)", (now - 60,))
+        bots.split.done = None
+        friends.with_bots(lambda auth: None)        # the new desk does this at its first request
+        self.owner.ask()
+        for name in ("muse", "grok"):
+            self.assertIn(f"<h3>{name} ", self.owner.text)
+        self.assertIn("хозяин вы · был " + friends.day(now), self.owner.text)
+        self.assertNotIn("чужой", self.owner.text.split("<h3>muse ")[1].split("</h3>")[0])
+
     def test_no_desk_no_bots(self):
         self.owner.ask()
         self.assertNotIn("Пригласить бота", self.owner.text)
