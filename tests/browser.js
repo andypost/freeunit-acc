@@ -178,6 +178,13 @@ const tests = {
     assert.deepEqual(await show("9.7.4"), ["1 Open, ready for review", "1 Drafts", "0 Open issues"]);
   },
 
+  async "the snapshot of the contributors"(page) {
+    await signIn(page);
+    await page.getByRole("heading", { name: "Contributors and tasks" }).click();
+    assert.ok(await page.getByText(/^Snapshot of /).isVisible());
+    assert.ok(await page.locator("#contributors > li").count() >= 8);
+  },
+
   async "the visits and the three views of the log"(page) {
     const at = "2026-12-25T03:30:00Z";
     const group = (level, text, count, before, news) => ({ level, text, count, before, news, first: at, last: at,

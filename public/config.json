@@ -23,8 +23,10 @@
         "uri": [
           "/control/",
           "/control/app.js",
+          "/control/team.js",
           "/control/app.css",
           "/control/state.json",
+          "/control/team.json",
           "/control/logs.js",
           "/control/work.js",
           "/control/i18n.js",

@@ -32,6 +32,13 @@ The counts of merged pull requests and of items with no milestone need
 `merged`, `backport` and `unsorted` in the state file. With an older file the
 page leaves those numbers out.
 
+## Contributors and tasks
+
+`team.json` is a snapshot, written by hand from the public
+`/control/bot/town.json` of the desk, with the contributors that the desk does not
+show added. The page shows its time and does not refresh it. Without the file the
+page has no such section.
+
 ## Logs
 
 The section about logs only reads. It shows two files of sums, when the folder has
@@ -98,7 +105,7 @@ native speaker has read them. Titles from GitHub are not translated.
 
 ```sh
 install -d -m 755 /srv/freeunit-site/control
-install -m 644 public/index.html public/app.js public/logs.js public/app.css public/i18n.js /srv/freeunit-site/control/
+install -m 644 public/index.html public/app.js public/team.js public/team.json public/logs.js public/app.css public/i18n.js /srv/freeunit-site/control/
 install -D -m 644 -t /srv/freeunit-site/control/lang public/lang/*.json
 curl -fsS -o /srv/freeunit-site/control/state.json \
   https://raw.githubusercontent.com/andypost/freeunit-model/state/state.json

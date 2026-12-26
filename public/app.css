@@ -73,6 +73,11 @@ main { padding-block: clamp(16px, 3vw, 32px); }
 .part[open] > summary { margin-bottom: 12px; }
 .part > h3 { margin-top: 20px; }
 .part .figures { margin: 12px 0 24px; }
+.team { list-style: none; margin: 0; padding: 0; }
+.team > li { padding: 12px 0; border-top: 1px solid var(--rule); }
+.team b { display: inline-block; min-width: 7em; margin-right: 12px; font-size: 18px; }
+.team .kind { color: var(--muted); }
+.team .items li { grid-template-columns: 9em minmax(0, 1fr); border-top: 0; padding: 4px 0; }
 .items { list-style: none; margin: 0; padding: 0; }
 .items li { display: grid; grid-template-columns: 5.5em 6.5em minmax(0, 1fr); gap: 0 12px; padding: 9px 0; border-top: 1px solid var(--rule); overflow-wrap: anywhere; }
 .items .kind { color: var(--muted); }
@@ -113,6 +118,7 @@ pre { margin: 0 0 16px; padding: 12px; border: 1px solid var(--rule); border-rad
   .two { grid-template-columns: minmax(0, 1fr); }
   .items li { grid-template-columns: 5.5em minmax(0, 1fr); }
   .items li > :nth-child(3) { grid-column: 1 / -1; }
+  .team .items li { grid-template-columns: minmax(0, 1fr); }
   .lamps .done { min-width: 20px; height: 20px; }
   .bars li { grid-template-columns: 9em minmax(0, 1fr) 2.6em; }
 }

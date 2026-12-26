@@ -41,7 +41,7 @@ class PublicFilesTest(unittest.TestCase):
         self.assertIsNone(re.search(r"<style|\sstyle=|\son[a-z]+=", page))
 
     def test_script_never_parses_the_state_as_markup(self):
-        for name in ("app.js", "logs.js", "work.js"):
+        for name in ("app.js", "team.js", "logs.js", "work.js"):
             self.assertIsNone(re.search(r"innerHTML|outerHTML|insertAdjacentHTML|document\.write|eval\(",
                                         read(name)), name)
 
@@ -56,7 +56,7 @@ class PublicFilesTest(unittest.TestCase):
                 self.assertEqual(sorted(re.findall(r"{\w+}", key)),
                                  sorted(re.findall(r"{\w+}", value)), (code, key))
 
-        script = re.sub(r'" \+\s*"', "", read("app.js") + read("logs.js") + read("work.js"))
+        script = re.sub(r'" \+\s*"', "", read("app.js") + read("team.js") + read("logs.js") + read("work.js"))
         used = set(re.findall(r'\bT\("([^"]+)"', script))
         table = script[script.index("var WORDS"):script.index("};")]
         used |= set(re.findall(r'"[\w-]+": "([^"]+)"', table))
@@ -96,7 +96,7 @@ class HttpTest(unittest.TestCase):
 @unittest.skipUnless(URL, "set CONTROL_PUBLIC_URL")
 class PublicHttpTest(HttpTest):
     def test_files(self):
-        for path, ctype in (("", "text/html"), ("app.js", "javascript"), ("logs.js", "javascript"), ("work.js", "javascript"), ("app.css", "text/css"),
+        for path, ctype in (("", "text/html"), ("app.js", "javascript"), ("team.js", "javascript"), ("team.json", "json"), ("logs.js", "javascript"), ("work.js", "javascript"), ("app.css", "text/css"),
                             ("state.json", "application/json"),
                             ("i18n.js", "javascript"), ("lang/fr.json", "application/json")):
             status, headers, body = self.request("GET", "/control/" + path)
@@ -129,7 +129,7 @@ class KeyTest(HttpTest):
             status, _, body = self.request("GET", "/control/", key)
             self.assertEqual(status, 200)
             self.assertIn(b"Access key", body)
-            for path in ("app.js", "logs.js", "logs.json", "work.js", "work.json", "messages.json", "log/03.txt", "state.json", "/state.json", "%73tate.json", "index.html",
+            for path in ("app.js", "team.js", "team.json", "logs.js", "logs.json", "work.js", "work.json", "messages.json", "log/03.txt", "state.json", "/state.json", "%73tate.json", "index.html",
                          "../login/control/", "lang/../state.json", "lang/x.json",
                          "state.json?control_key=" + KEY):
                 self.assertEqual(self.request("GET", "/control/" + path, key)[0], 404, path)
