@@ -8,7 +8,7 @@ This page says what the code does. `desk/tests/test_dispatch.py` checks it.
 
 | Part | What it is |
 |---|---|
-| Resident | A name, `muse` or `dot`. The owner creates it with `control-bot invite NAME`. |
+| Resident | A contributor, a person or an agent, with a name (`muse`, `dot`) and a lasting id. The owner creates it with `control-bot invite NAME`. |
 | Secret | What a client shows to be that resident: a key that a browser gets for its one-time invitation, or a lasting code from `town-desk code NAME`. |
 | Job list | `jobs.json`, `bots[NAME]`: an ordered list of `{id, title, do, alone?}`. The owner writes it by hand. The desk reads it again when the file changes. |
 | Letter | A report on a job. It waits until the owner accepts it, refuses it or asks a question. |
@@ -102,9 +102,9 @@ any resident.
 The open data for the town (`town.json`, `job/NAME?format=json`) has
 titles, states and times, never the text of a letter.
 
-A resident that is removed and invited again under the same name gets the
-letters, notes and limits of that name back. So do not give an old name to
-somebody else.
+The name of a removed resident stays taken: `invite` refuses it, and
+`control-bot return NAME` lets the same one in again, with its id, letters and
+notes; it also serves a resident whose access ended. A name that was removed by an older desk has no row and is free.
 
 ## What the desk does not forbid
 
@@ -142,7 +142,7 @@ The tables grow in their own ways, so they are in files of one folder:
 
 | File | Tables | Grows with |
 |---|---|---|
-| `auth.db` | `bots`, `codes` | invited bots |
+| `auth.db` | `contributors`, `codes` | invited contributors |
 | `bots.db` | `letters`, `turns`, `files`, `checks`, `limits`, `readers` | letters and their files |
 | `tasks.db` | `takes` | jobs taken |
 | `journal.db` | `moves` | every move and step, at most 20000 rows |
@@ -165,10 +165,24 @@ an older desk gets the `uid` of its own time. A letter on the bus has its `uid`
 as `x-fu-uid`, and the desk asks the bus for a UUID as the id of the line
 (`INBOX_ID`, default `uuid7`; a bus tool from before harness#90 ignores it).
 
+**Names.** The table of residents is `contributors`, with `uid` and `kind`
+(`agent` or `person`, `control-bot kind NAME KIND`). Takes and the journal call
+a task `task`; in turns and limits the resident's own words are marked
+`contributor`. Addresses, commands, form fields and JSON keys and values did not
+change: programs still send `job` and read `"bot"`.
+
+**Passing on.** A letter has `about`, `pr/N` or `issue/N` (`docs/pr/80` for
+another repository): from the task in the job list (`"about"`), or from the
+field `about` of the form. An accepted letter carries it to the bus as
+`x-fu-about`. `town-desk unsent` lists accepted letters that nobody passed on,
+and `town-desk sent ID [WHERE]` marks one, once. Letters accepted before this
+change are in that list too.
+
 **Update.** The first request or command moves the tables out of the old
 `bots.db`. Copy `bots.db` before. A copy of the files is consistent only when
 the service is stopped.
 
 **Way back.** Stop the service, run `control-bot unsplit` **with the new
-code**, then install the old code. The old code alone refuses every key,
-because it looks for them in `bots.db`.
+code**, then install the old code. It also gives back the older names. The old
+code alone refuses every key, because it looks for them in the table `bots` of
+`bots.db`. An older desk sees a removed resident as one whose access ended.

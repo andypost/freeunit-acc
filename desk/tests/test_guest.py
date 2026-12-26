@@ -22,7 +22,7 @@ class Guest(Desk):
         super().setUp()
         desk.calls.clear()
         self.own, self.guest = self.resident("muse"), self.resident("plain")
-        self.change("UPDATE bots SET guest = 1 WHERE name = 'plain'")
+        self.change("UPDATE contributors SET guest = 1 WHERE name = 'plain'")
 
     def change(self, sql):
         with closing(bots.database()) as db:
@@ -36,7 +36,7 @@ class Guest(Desk):
             self.assertIsNotNone(self.send(self.own, f"m{i}", report=f"Report {i}."))
 
     def test_stopped_before_the_desk_is_touched(self):
-        self.change("UPDATE bots SET paused = 1 WHERE name = 'plain'")
+        self.change("UPDATE contributors SET paused = 1 WHERE name = 'plain'")
         self.assertIsNone(self.send(self.guest, "p1"))
         self.assertEqual(self.call(desk.HOME, self.guest, query="format=json")[0], 401)
         self.assertIsNotNone(self.send(self.own, "m1"))

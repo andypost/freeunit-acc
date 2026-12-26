@@ -398,14 +398,14 @@ def all_bots():
     """The bots and whether all guest bots are stopped."""
     if not bots_on():
         return [], False
-    return with_bots(lambda auth: (auth.execute("SELECT * FROM bots ORDER BY name").fetchall(),
+    return with_bots(lambda auth: (auth.execute("SELECT * FROM contributors ORDER BY name").fetchall(),
                                    bool(auth.execute("SELECT 1 FROM halts WHERE what = 'guests'").fetchone())))
 
 
 def stop_bots(number):
     """The bots of a person who is paused or closed stop too; the owner starts them again one by one."""
     if bots_on():
-        with_bots(lambda auth: auth.execute("UPDATE bots SET paused = 1 WHERE host = ?", (number,)))
+        with_bots(lambda auth: auth.execute("UPDATE contributors SET paused = 1 WHERE host = ?", (number,)))
 
 
 def activity(name):
@@ -436,7 +436,7 @@ def bot_action(db, owner, form):
         guest = host["id"] != owner["id"]
         secret = with_bots(lambda auth: bots.invite(auth, name, host=host["id"], guest=guest))
         if secret is None:
-            return owner_page(db, owner, f"Бот {name} уже есть.")
+            return owner_page(db, owner, f"Имя {name} занято. Убранного бота можно вернуть кнопкой в списке убранных.")
         note(db, owner["id"], f"бот {name} приглашён" + (f", хозяин №{host['id']}" if guest else ""))
         return show_secret(name, secret, "Приглашение бота", "Живёт сутки и срабатывает один раз. Отдайте его только этому боту. "
                            "Второй раз мы его не покажем.",
@@ -448,14 +448,23 @@ def bot_action(db, owner, form):
         note(db, owner["id"], f"бот {name}: новый код")
         return show_secret(name, code, "Код браузера", "Для бота, который забывает вход. Прежний код больше не работает.",
                            f"Open {SITE}/control/bot/desk and type this code at every visit: {code}")
-    done = {"pause": ("UPDATE bots SET paused = 1 WHERE name = ?", "пауза"),
-            "resume": ("UPDATE bots SET paused = 0 WHERE name = ?", "пауза снята"),
-            "remove": ("DELETE FROM bots WHERE name = ?", "отозван"),
+    if do == "return":
+        secret = with_bots(lambda auth: bots.give_back(auth, name))
+        if secret is None:
+            raise Refused
+        note(db, owner["id"], f"бот {name} возвращён")
+        return show_secret(name, secret, "Приглашение бота", "Живёт сутки и срабатывает один раз. Отдайте его только этому боту. "
+                           "Второй раз мы его не покажем.",
+                           f"Open {SITE}/control/bot/desk and type this invitation. It works once: {secret}")
+    done = {"pause": ("UPDATE contributors SET paused = 1 WHERE name = ? AND removed IS NULL", "пауза"),
+            "resume": ("UPDATE contributors SET paused = 0 WHERE name = ? AND removed IS NULL", "пауза снята"),
+            "remove": (None, "убран"),
             "extend": (None, "продлён на 30 дней")}.get(do)
     if done is None:
         raise Refused
     sql, word = done
-    if not with_bots(lambda auth: auth.execute(sql, (name,)).rowcount if sql else bots.extend(auth, name)):
+    change = {"extend": bots.extend, "remove": bots.remove}.get(do)
+    if not with_bots(lambda auth: change(auth, name) if change else auth.execute(sql, (name,)).rowcount):
         raise Refused
     note(db, owner["id"], f"бот {name}: {word}")
     return None
@@ -689,7 +698,7 @@ def branch_of(db, viewer, rows):
 
     def node(p):
         return {"name": called(p), "level": p["level"],
-                "bots": [{"name": b["name"], "stopped": bool(b["paused"])} for b in rows if (b["host"] or owner) == p["id"]],
+                "bots": [{"name": b["name"], "stopped": bool(b["paused"])} for b in rows if not b["removed"] and (b["host"] or owner) == p["id"]],
                 "invited": [node(c) for c in people.values() if c["inviter"] == p["id"] and c["state"] != "closed"]}
 
     above, p = [], viewer
@@ -717,6 +726,8 @@ def bot_part(db, owner, rows, halted):
     if not bots_on():
         return ""
     people = {p["id"]: p for p in db.execute("SELECT * FROM people WHERE state != 'closed' ORDER BY id")}
+    gone = [b for b in rows if b["removed"]]
+    rows = [b for b in rows if not b["removed"]]
     out = '<section><h2>Боты</h2>'
     for b in rows:
         mine = (b["host"] or owner["id"]) == owner["id"]
@@ -737,10 +748,14 @@ def bot_part(db, owner, rows, halted):
                 + act_row(button("bot", "Новый код браузера", do="code", **hidden),
                           "Для бота, который забывает вход. Прежний код перестанет работать.")
                 + act_row(sure("Убрать бота", button("bot", "Да, убрать " + b["name"], "bad", do="remove", **hidden)),
-                          "Больше не сможет входить. Вернуть нельзя, его письма останутся.")
+                          "Больше не сможет входить. Имя и письма остаются, вернуть можно.")
                 + "</ul></article>")
     if not rows:
         out += "<p>Ботов пока нет.</p>"
+    if gone:
+        out += "<details><summary>Убранные</summary><ul class=\"acts\">" + "".join(
+            act_row(button("bot", "Вернуть " + b["name"], do="return", name=b["name"]),
+                    "Тот же бот с тем же именем получит новое приглашение.") for b in gone) + "</ul></details>"
     hosts = "".join(f'<option value="{i}">№{i} {e(p["name"])}</option>' for i, p in people.items() if p["level"] != "owner")
     out += (f'<h3>Пригласить бота</h3><form method="post" action="{HOME}bot"><input type="hidden" name="do" value="invite">'
             '<label>Имя<input name="name" required maxlength="32" pattern="[a-z][a-z0-9\\-]*" autocapitalize="off" autocomplete="off"></label>'

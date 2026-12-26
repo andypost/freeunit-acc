@@ -364,6 +364,19 @@ class Test(unittest.TestCase):
         self.assertIn("хозяин вы · был " + friends.day(now), self.owner.text)
         self.assertNotIn("чужой", self.owner.text.split("<h3>muse ")[1].split("</h3>")[0])
 
+    def test_a_removed_bot_keeps_its_name_and_comes_back(self):
+        friends.with_bots(lambda auth: None)
+        for do in ("invite", "remove"):
+            self.assertEqual(self.owner.ask("bot", {"do": do, "name": "muse"}), 200 if do == "invite" else 303)
+        self.owner.ask()
+        self.assertNotIn("<h3>muse ", self.owner.text)
+        self.assertIn("Вернуть muse", self.owner.text)
+        self.owner.ask("bot", {"do": "invite", "name": "muse"})
+        self.assertIn("занято", self.owner.text)
+        self.assertEqual(self.owner.ask("bot", {"do": "extend", "name": "muse"}), 403)
+        self.assertEqual(self.owner.ask("bot", {"do": "return", "name": "muse"}), 200)
+        self.assertIn("fui_", self.owner.text)
+
     def test_no_desk_no_bots(self):
         self.owner.ask()
         self.assertNotIn("Пригласить бота", self.owner.text)
