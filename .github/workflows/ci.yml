@@ -95,6 +95,16 @@ jobs:
         if: failure()
         run: cat "${{ runner.temp }}/control-serve.log" 2>/dev/null || true
 
+  # The desk of the town: how it hands out jobs.  Standard library only.
+  desk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Tests
+        run: python3 -I -m unittest discover -s desk/tests -v
+
   # The static variant: a released FreeUnit serves the page with its `share`
   # route.  The package is a release asset; its hash is pinned here and
   # checked before it is installed.  The container is a throw-away Debian
