@@ -170,6 +170,17 @@ class Names(Desk):
         self.assertEqual(self.column(bots.file_of("auth"), "SELECT uid FROM contributors"), ident)
         self.assertEqual(self.call(desk.HOME, self.muse, query="format=json")[0], 401)       # the former code stays off
 
+    def test_return_after_the_access_ended(self):
+        with self.assertRaises(SystemExit):                             # the access still runs
+            self.owner(bots.main, "return", "muse")
+        with closing(bots.database()) as db:
+            db.execute("UPDATE contributors SET final_end = 1")
+            db.execute("COMMIT")
+        ident = self.column(bots.file_of("auth"), "SELECT uid FROM contributors")
+        self.assertTrue(self.owner(bots.main, "return", "muse").startswith("fui_"))
+        self.assertEqual(self.column(bots.file_of("auth"), "SELECT uid FROM contributors"), ident)
+        self.assertEqual(self.column(bots.file_of("auth"), "SELECT count(*) FROM codes"), [0])
+
     def test_kind(self):
         self.owner(bots.main, "kind", "muse", "person")
         self.assertEqual(self.column(bots.file_of("auth"), "SELECT kind FROM contributors"), ["person"])
