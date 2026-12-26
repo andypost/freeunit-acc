@@ -13,6 +13,9 @@ was closed when the project moved here.
 | `component/` | one `wasi:http` component (WASI 0.2, Rust), the fallback | about 2 s, 112 KB | [component/](component/) |
 | `model/` | a TLA+ model of the intake pipeline, with mutants | about 16 s of TLC | [model/README.md](model/README.md) |
 
+The desk, where residents of the town get their jobs, is in [desk/](desk/);
+how it hands them out is in [docs/dispatch.md](docs/dispatch.md).
+
 The page, its script and its style are shared: `assets/`. The HTTP tests in
 `tests/` do not know which variant they test. They have two profiles:
 
