@@ -10,7 +10,7 @@ import sqlite3
 import sys
 import unittest
 import uuid
-from contextlib import closing, redirect_stderr
+from contextlib import closing, redirect_stderr, redirect_stdout
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -52,6 +52,8 @@ class Files(Desk):
             for table in ("letters", "notes", "takes", "moves"):
                 db.execute(f"DROP INDEX IF EXISTS {table}_uid")
                 db.execute(f"ALTER TABLE {table} DROP COLUMN uid")
+            for column in ("about", "sent_to", "sent_at"):
+                db.execute(f"ALTER TABLE letters DROP COLUMN {column}")
         bots.split.done = None
 
     def test_tables_are_in_their_files(self):
@@ -59,7 +61,7 @@ class Files(Desk):
         self.assertFalse(tables(bots.DB) & MOVED)
         self.assertIn("letters", tables(bots.DB))
         for name, moved in bots.FILES.items():
-            self.assertEqual(tables(bots.file_of(name)), set(moved), name)
+            self.assertEqual(tables(bots.file_of(name)), {"contributors" if t == "bots" else t for t in moved}, name)
 
     def test_older_desk_is_split_and_answers_as_before(self):
         self.fill()
@@ -120,6 +122,80 @@ class Files(Desk):
         self.assertIn("takes", said.getvalue())
         self.assertNotIn("takes", tables(bots.DB))
         self.assertEqual(len([t for t in tables(bots.DB) if t.startswith("takes_left_")]), 1)
+
+
+class Names(Desk):
+    """Contributors, tasks, what a letter is about and where it was passed on."""
+
+    def setUp(self):
+        super().setUp()
+        bots.split.done = None
+        self.muse = self.resident("muse")
+
+    def column(self, path, sql):
+        with closing(sqlite3.connect(path)) as db:
+            return [r[0] for r in db.execute(sql)]
+
+    def fill(self):
+        number = self.send(self.muse, "m1")
+        self.owner(desk.main, "ask", str(number), "Which build?")
+        self.call(desk.HOME + "/letter", self.muse, form={"letter": str(number), "report": "The debug one."})
+        self.assertEqual(self.take(self.muse, "m2"), 303)
+        return number
+
+    def test_way_back_and_again_renames_both_ways(self):
+        self.fill()
+        ident = self.column(bots.file_of("auth"), "SELECT uid FROM contributors")
+        self.owner(bots.main, "unsplit")
+        self.assertEqual(self.column(bots.DB, "SELECT name FROM bots"), ["muse"])
+        self.assertEqual(self.column(bots.DB, "SELECT job FROM takes WHERE end IS NULL"), ["m2"])
+        self.assertIn("m1", self.column(bots.DB, "SELECT job FROM moves"))
+        self.assertEqual(self.column(bots.DB, "SELECT who FROM turns ORDER BY number"), ["owner", "bot"])
+        bots.split.done = None
+        found = json.loads(self.call(desk.HOME, self.muse, query="format=json")[2])
+        self.assertEqual([t["by"] for t in found["letters"][0]["turns"]], ["owner", "bot"])
+        self.assertEqual(self.column(bots.file_of("tasks"), "SELECT task FROM takes WHERE end IS NULL"), ["m2"])
+        self.assertEqual(self.column(bots.DB, "SELECT who FROM turns ORDER BY number"), ["owner", "contributor"])
+        self.assertEqual(self.column(bots.file_of("auth"), "SELECT uid FROM contributors"), ident)
+        self.assertEqual(uuid.UUID(ident[0]).version, 7)
+
+    def test_a_removed_name_is_not_given_to_a_newcomer(self):
+        self.fill()
+        ident = self.column(bots.file_of("auth"), "SELECT uid FROM contributors")
+        self.owner(bots.main, "remove", "muse")
+        self.assertEqual(self.call(desk.HOME, self.muse, query="format=json")[0], 401)
+        with self.assertRaises(SystemExit):
+            self.owner(bots.main, "invite", "muse")
+        self.owner(bots.main, "return", "muse")
+        self.assertEqual(self.column(bots.file_of("auth"), "SELECT uid FROM contributors"), ident)
+        self.assertEqual(self.call(desk.HOME, self.muse, query="format=json")[0], 401)       # the former code stays off
+
+    def test_kind(self):
+        self.owner(bots.main, "kind", "muse", "person")
+        self.assertEqual(self.column(bots.file_of("auth"), "SELECT kind FROM contributors"), ["person"])
+        with self.assertRaises(SystemExit):
+            self.owner(bots.main, "kind", "muse", "robot")
+
+    def test_about_and_sent(self):
+        form = {"kind": "finding", "job": "m1", "title": "T", "report": "R", "about": "http://x"}
+        self.assertEqual(self.call(desk.HOME + "/letter", self.muse, form=form)[0], 422)
+        self.assertEqual(self.call(desk.HOME + "/letter", self.muse, form={**form, "about": "pr/1271"})[0], 303)
+        with self.assertRaises(SystemExit):                             # it was not accepted yet
+            self.owner(desk.main, "sent", "1")
+        with closing(desk.database()) as db:
+            db.execute("UPDATE letters SET state = 'accepted' WHERE id = 1")
+            db.execute("COMMIT")
+        self.assertIn("pr/1271", self.said(desk.main, "unsent"))
+        self.owner(desk.main, "sent", "1")
+        self.assertNotIn("pr/1271", self.said(desk.main, "unsent"))
+        with self.assertRaises(SystemExit):                             # never twice
+            self.owner(desk.main, "sent", "1", "elsewhere")
+
+    def said(self, main, *args):
+        out = io.StringIO()
+        with redirect_stdout(out):
+            main(list(args))
+        return out.getvalue()
 
 
 del Desk        # its own tests run from test_dispatch
