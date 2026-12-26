@@ -1,0 +1,210 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Город задач: пробки и светофоры</title>
+<meta name="claude:search" content="Маленькая игра-тайкун про очередь задач для агентов. Задачи едут машинками к исполнителям, стоят на светофорах стенда и проверки, а игрок крутит три ручки, чтобы город не встал. Всё на пробных данных, ничего не отправляется.">
+<style>
+:root{--bg:#eef1ee;--card:#fff;--ink:#17211d;--mute:#5d6b64;--road:#c9d1cc;--line:#d7deda;--car:#2f6fb0;--bench:#d9801f;--go:#2e8b57;--stop:#c8423a;--accent:#1f6f66;--accent-ink:#fff}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#121715;--card:#1b2320;--ink:#e6ede9;--mute:#98a79f;--road:#2d3833;--line:#2c3631;--car:#6aa9e6;--bench:#eea04a;--go:#57c084;--stop:#ee6a61;--accent:#5cc3b6;--accent-ink:#0d1513;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#121715;--card:#1b2320;--ink:#e6ede9;--mute:#98a79f;--road:#2d3833;--line:#2c3631;--car:#6aa9e6;--bench:#eea04a;--go:#57c084;--stop:#ee6a61;--accent:#5cc3b6;--accent-ink:#0d1513;color-scheme:dark}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+main{max-width:480px;margin:0 auto;padding:16px;display:flex;flex-direction:column;gap:12px}
+h1{font-size:21px;margin:0;text-wrap:balance}
+h2{font-size:16px;margin:8px 0 0}
+p{margin:0}
+.mute{color:var(--mute);font-size:13px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px}
+canvas{display:block;width:100%;height:auto;background:var(--card);border:1px solid var(--line);border-radius:12px}
+#advice{border-left:5px solid var(--go);font-weight:600;min-height:66px}
+#advice.bad{border-left-color:var(--stop)}
+.row{display:flex;gap:8px;flex-wrap:wrap}
+button{font:inherit;font-weight:600;min-height:42px;padding:8px 12px;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--ink);cursor:pointer}
+button[aria-pressed="true"]{background:var(--accent);color:var(--accent-ink);border-color:var(--accent)}
+button:focus-visible,input:focus-visible,summary:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+label{display:flex;justify-content:space-between;gap:8px;font-weight:600}
+label output{font-variant-numeric:tabular-nums;color:var(--accent)}
+.knob{display:flex;gap:8px;align-items:center;margin-bottom:6px}.knob button{width:44px;padding:0;flex:none}
+input[type=range]{width:100%;height:32px;accent-color:var(--accent);margin:0 0 4px}
+.stats{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;text-align:center}
+.stats b{display:block;font-size:20px;font-variant-numeric:tabular-nums}
+#log{margin:6px 0 0;padding:0;list-style:none;font-size:13px;color:var(--mute);min-height:95px}
+table{border-collapse:collapse;width:100%;font-size:13px}
+td,th{text-align:left;vertical-align:top;padding:6px 8px 6px 0;border-bottom:1px solid var(--line)}
+.tag{font-weight:600;white-space:nowrap}
+</style>
+</head>
+<body>
+<main>
+<h1>Город задач: не дайте ему встать</h1>
+<p class="mute">Машинка это задача. Оранжевой нужен стенд для замеров. Крутите ручки и смотрите, где вырастает пробка. Данные пробные, всё живёт только в этом браузере.</p>
+<div class="card" id="advice">Город едет.</div>
+<canvas id="map" width="720" height="900" role="img" aria-label="Карта: очередь задач, три исполнителя, светофор стенда, светофор проверки"></canvas>
+<div class="row">
+  <button id="pause" aria-pressed="false">Пауза</button>
+  <button id="speed">Скорость ×1</button>
+  <button id="mute1" aria-pressed="false">Бот Б замолчал</button>
+</div>
+<div class="row">
+  <button id="today">Большой затор</button>
+  <button id="reset">Сначала</button>
+</div>
+<div class="card">
+  <label for="limit">Задач на руках у исполнителя <output id="o_limit"></output></label>
+  <div class="knob"><button data-k="limit" data-d="-1" aria-label="Меньше: задач на руках">−</button><input id="limit" type="range" min="1" max="4" value="2"><button data-k="limit" data-d="1" aria-label="Больше: задач на руках">+</button></div>
+  <label for="ttl">Срок захвата без вестей <output id="o_ttl"></output></label>
+  <div class="knob"><button data-k="ttl" data-d="-1" aria-label="Меньше: срок захвата">−</button><input id="ttl" type="range" min="10" max="90" step="5" value="30"><button data-k="ttl" data-d="1" aria-label="Больше: срок захвата">+</button></div>
+  <label for="rev">Проверяющих <output id="o_rev"></output></label>
+  <div class="knob"><button data-k="rev" data-d="-1" aria-label="Меньше: проверяющих">−</button><input id="rev" type="range" min="1" max="4" value="1"><button data-k="rev" data-d="1" aria-label="Больше: проверяющих">+</button></div>
+</div>
+<div class="card stats">
+  <div><b id="s_done">0</b><span class="mute">принято</span></div>
+  <div><b id="s_back">0</b><span class="mute">вернулось</span></div>
+  <div><b id="s_time">0:00</b><span class="mute">прошло в городе</span></div>
+</div>
+<div class="card"><b>Что случилось</b><ul id="log"></ul></div>
+
+<h2>Замысел</h2>
+<p>Вы диспетчер. Очередь это пробка, ограничение это светофор. Выигрывает тот, кто находит настоящее узкое место: добавить машин на руки легко, но перед проверкой они всё равно встанут.</p>
+</main>
+<script>
+(()=>{
+const $=id=>document.getElementById(id), cv=$('map'), g=cv.getContext('2d');
+const W=720,H=900;
+const AG=[{n:'Бот А',v:1.25,gap:9},{n:'Бот Б',v:.8,gap:22},{n:'Бот В',v:1,gap:14}];
+const BAY=[130,360,590];
+let S, paused=false, speed=1, silent=false, acc=0, seed=7;
+const rnd=()=>(seed=(seed*16807)%2147483647)/2147483647;
+function fresh(today){
+  S={t:0,q:[],ag:AG.map(()=>[]),bq:[],bench:null,rq:[],rs:[],done:0,back:0,next:1,arr:0,log:[],flash:0};
+  for(let i=0;i<6;i++) S.q.push(task());
+  if(today){ for(let i=0;i<40;i++){const k=task();k.bench=false;k.who=i<18?1:(i%2?0:2);k.pos={x:120+(i%12)*30,y:640};S.rq.push(k);} note('Пробная сцена: 40 задач ждут проверки.'); }
+}
+function task(){return {id:S.next++,born:S.t,bench:rnd()<.2,left:0,who:0,sig:0,nextSig:0,pos:{x:360,y:-20}};}
+function note(s){S.log.unshift(clock()+' '+s);S.log.length=Math.min(S.log.length,5);}
+function clock(){const m=Math.floor(S.t);return Math.floor(m/60)+':'+String(m%60).padStart(2,'0');}
+function step(dt){ // dt in city minutes
+  const limit=+$('limit').value, ttl=+$('ttl').value, rev=+$('rev').value;
+  S.t+=dt; S.arr+=dt;
+  while(S.arr>=9){S.arr-=9; if(S.q.length<60)S.q.push(task());}
+  // claim: the freest executor takes the head of the queue
+  while(S.q.length){
+    let best=-1;
+    AG.forEach((a,i)=>{ if(silent&&i===1)return; if(S.ag[i].length<limit&&(best<0||S.ag[i].length<S.ag[best].length))best=i; });
+    if(best<0)break;
+    const k=S.q.shift(); k.who=best; k.left=24+rnd()*24; k.sig=S.t; k.nextSig=S.t+AG[best].gap*(.4+rnd()*1.3); S.ag[best].push(k);
+  }
+  AG.forEach((a,i)=>{
+    const list=S.ag[i], dead=silent&&i===1, rate=a.v/(1+.35*(list.length-1));
+    for(let j=list.length-1;j>=0;j--){
+      const k=list[j];
+      if(!dead){ k.left-=dt*rate; if(S.t>=k.nextSig){k.sig=S.t;k.nextSig=S.t+a.gap*(.4+rnd()*1.3);} }
+      if(k.left<=0){ list.splice(j,1); (k.bench?S.bq:S.rq).push(k); }
+      else if(S.t-k.sig>ttl){ list.splice(j,1); S.back++; S.q.unshift(k); note('#'+k.id+' вернулась: '+a.n+' '+ttl+' мин без вестей'+(dead?'.':', хотя работа шла.')); }
+    }
+  });
+  if(!S.bench&&S.bq.length){S.bench=S.bq.shift();S.bench.left=30;}
+  if(S.bench){S.bench.left-=dt; if(S.bench.left<=0){S.rq.push(S.bench);S.bench=null;}}
+  while(S.rs.length<rev&&S.rq.length){const k=S.rq.shift();k.left=11+rnd()*8;S.rs.push(k);}
+  for(let j=S.rs.length-1;j>=0;j--){const k=S.rs[j];k.left-=dt;if(k.left<=0){S.rs.splice(j,1);S.done++;S.flash=1;}}
+}
+function advise(){
+  const limit=+$('limit').value, ttl=+$('ttl').value, rev=+$('rev').value;
+  let s='Город едет. Нажмите «Бот Б замолчал» или уберите проверяющих.', bad=false;
+  if(S.rq.length>=6){bad=true;s='Затор на проверке: ждут '+S.rq.length+'. Задачи на руки тут не помогут, '+(rev<4?'добавьте проверяющего.':'проверяющих уже максимум: берите меньше задач.');}
+  else if(silent&&S.ag[1].length){bad=true;s='Бот Б молчит и держит '+S.ag[1].length+'. Освободятся через срок захвата ('+ttl+' мин).';}
+  else if(S.log[0]&&S.log[0].includes('хотя работа шла')&&ttl<30){bad=true;s='Срок захвата слишком короткий: задачи уходят от тех, кто ещё работает.';}
+  else if(S.bq.length>=3){bad=true;s='Очередь на стенд: '+S.bq.length+'. Замок один, ручкой это не лечится.';}
+  else if(S.q.length>=10){bad=true;s='Растёт вход: '+S.q.length+' в очереди. '+(limit<4?'Дайте по задаче больше на руки.':'Исполнители заняты полностью.');}
+  const a=$('advice'); if(a.textContent!==s)a.textContent=s; a.classList.toggle('bad',bad);
+}
+let C={};
+function colors(){const s=getComputedStyle(document.documentElement);['card','ink','mute','road','line','car','bench','go','stop'].forEach(k=>C[k]=s.getPropertyValue('--'+k).trim());}
+function box(x,y,w,h,f,st){g.beginPath();g.roundRect(x,y,w,h,12);if(f){g.fillStyle=f;g.fill();}if(st){g.strokeStyle=st;g.lineWidth=3;g.stroke();}}
+function text(s,x,y,size,col,al){g.fillStyle=col||C.ink;g.font='600 '+size+'px system-ui,sans-serif';g.textAlign=al||'left';g.fillText(s,x,y);}
+function light(x,y,red){box(x,y,30,62,C.ink);[[16,red?C.stop:C.road],[46,red?C.road:C.go]].forEach(([d,c])=>{g.beginPath();g.arc(x+15,y+d,10,0,7);g.fillStyle=c;g.fill();});}
+function car(k,tx,ty,ease){
+  k.pos.x+=(tx-k.pos.x)*ease;k.pos.y+=(ty-k.pos.y)*ease;
+  const {x,y}=k.pos;box(x-13,y-9,26,18,k.bench?C.bench:C.car);
+  g.fillStyle=C.card;g.fillRect(x+3,y-5,5,10);
+}
+function draw(ms){
+  const ease=Math.min(1,ms*.008*speed), limit=+$('limit').value;
+  g.clearRect(0,0,W,H);
+  g.strokeStyle=C.road;g.lineWidth=34;g.lineCap='round';g.beginPath();
+  g.moveTo(360,20);g.lineTo(360,215);
+  BAY.forEach(x=>{g.moveTo(360,215);g.lineTo(x,270);g.lineTo(x,450);g.lineTo(360,520);});
+  g.moveTo(360,520);g.lineTo(360,870);g.stroke();
+  // queue
+  text('Очередь: '+S.q.length,24,44,28);
+  const old=S.q.length?Math.floor(S.t-Math.min(...S.q.map(k=>k.born))):0;
+  text('старшая ждёт '+old+' мин',24,76,22,C.mute);
+  S.q.slice(0,18).forEach((k,i)=>car(k,360+(i%3-1)*0+((Math.floor(i/6))*34),190-(i%6)*32,ease));
+  // executors
+  AG.forEach((a,i)=>{
+    const x=BAY[i], dead=silent&&i===1;
+    box(x-95,270,190,170,C.card,dead?C.stop:C.line);
+    text(a.n+(dead?' молчит':''),x,300,26,dead?C.stop:C.ink,'center');
+    text(S.ag[i].length+' из '+limit,x,328,20,C.mute,'center');
+    S.ag[i].forEach((k,j)=>{
+      const cy=352+j*24; car(k,x-60,cy,ease);
+      g.fillStyle=C.road;g.fillRect(x-36,cy-4,110,8);
+      const total=48;g.fillStyle=C.go;g.fillRect(x-36,cy-4,110*Math.max(0,Math.min(1,1-k.left/total)),8);
+      const quiet=(S.t-k.sig)/+$('ttl').value;
+      g.fillStyle=quiet>.66?C.stop:C.mute;g.fillRect(x-36,cy+6,110*Math.max(0,1-quiet),3);
+    });
+  });
+  // bench lock
+  box(470,540,230,130,C.card,C.line);
+  text('Стенд',488,570,24);text('замок: '+(S.bench?'занят':'свободен'),488,598,19,C.mute);
+  light(656,552,!!S.bench);
+  if(S.bench)car(S.bench,500,635,ease);
+  text('ждут: '+S.bq.length,540,642,19,C.mute);
+  S.bq.slice(0,8).forEach((k,i)=>car(k,500+i*28,700,ease));
+  // review
+  const rev=+$('rev').value, jam=S.rq.length>=6;
+  text('Проверка',24,578,28,jam?C.stop:C.ink);text('ждут: '+S.rq.length,24,608,22,C.mute);
+  light(300,556,S.rs.length>=rev&&S.rq.length>0);
+  const shown=S.rq.slice(0,40);
+  shown.forEach((k,i)=>car(k,40+(i%8)*34,730-Math.floor(i/8)*22,ease));
+  if(S.rq.length>40)text('и ещё '+(S.rq.length-40),40,756,20,C.stop);
+  for(let i=0;i<rev;i++){const x=360+(i-(rev-1)/2)*70;box(x-30,752,60,46,C.card,C.line);if(S.rs[i])car(S.rs[i],x,775,ease);}
+  box(250,830,220,54,C.card,S.flash>0?C.go:C.line);text('Принято: '+S.done,360,866,26,C.ink,'center');
+  S.flash=Math.max(0,S.flash-ms/500);
+}
+let last=performance.now(), uiAt=0;
+function ui(){
+  $('o_limit').textContent=$('limit').value;$('o_ttl').textContent=$('ttl').value+' мин';$('o_rev').textContent=$('rev').value;
+  $('s_done').textContent=S.done;$('s_back').textContent=S.back;$('s_time').textContent=clock();
+  $('log').replaceChildren(...(S.log.length?S.log:['Пока тихо.']).map(s=>Object.assign(document.createElement('li'),{textContent:s})));
+  advise();
+}
+function frame(now){
+  const ms=Math.min(60,now-last);last=now;
+  if(!paused){acc+=ms*.004*speed;while(acc>=.25){step(.25);acc-=.25;}}
+  draw(ms);
+  if(now-uiAt>250){uiAt=now;colors();ui();}
+  requestAnimationFrame(frame);
+}
+$('pause').onclick=e=>{paused=!paused;e.target.setAttribute('aria-pressed',paused);e.target.textContent=paused?'Дальше':'Пауза';};
+$('speed').onclick=e=>{speed=speed===4?1:speed*2;e.target.textContent='Скорость ×'+speed;};
+$('mute1').onclick=e=>{silent=!silent;e.target.setAttribute('aria-pressed',silent);e.target.textContent=silent?'Бот Б вернулся':'Бот Б замолчал';note(silent?'Бот Б перестал присылать шаги.':'Бот Б снова на связи.');ui();};
+function restart(today){silent=false;$('mute1').setAttribute('aria-pressed',false);$('mute1').textContent='Бот Б замолчал';fresh(today);ui();}
+$('today').onclick=()=>restart(true);$('reset').onclick=()=>{['limit','ttl','rev'].forEach((id,i)=>$(id).value=[2,30,1][i]);restart(false);};
+['limit','ttl','rev'].forEach(id=>$(id).oninput=()=>ui());
+document.querySelectorAll('[data-k]').forEach(b=>b.onclick=()=>{const e=$(b.dataset.k);b.dataset.d>0?e.stepUp():e.stepDown();ui();});
+function start(d){
+  fresh(false);
+  if(d&&d.S){S=d.S;['limit','ttl','rev'].forEach(k=>$(k).value=d[k]);silent=d.silent;if(silent){$('mute1').setAttribute('aria-pressed',true);$('mute1').textContent='Бот Б вернулся';}}
+  else for(let i=0;i<240;i++)step(.25);
+  colors();ui();requestAnimationFrame(t=>{last=t;draw(1000);frame(t);});
+}
+const h=window.claude?.hot;
+h?.snapshot?.(()=>({S,silent,limit:$('limit').value,ttl:$('ttl').value,rev:$('rev').value}));
+h?.ready?h.ready(start):start(h?.data);
+})();
+</script>
+</body>
+</html>
