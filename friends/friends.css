@@ -31,7 +31,10 @@ button.bad { color: var(--bad); border-color: var(--bad); }
 h3 .chip, .chip { display: inline-block; font-size: .75rem; font-weight: 600; padding: .05rem .5rem; border: 1px solid currentColor; border-radius: 99px; vertical-align: middle; }
 .card { border: 1px solid #3a4564; border-radius: 10px; padding: .2rem .8rem .4rem; margin: .8rem 0; }
 .card h3 { margin-top: .6rem; overflow-wrap: anywhere; } .card p { margin: .2rem 0; }
-.row details summary { min-height: 44px; display: flex; align-items: center; cursor: pointer; color: var(--bad); }
+.acts { list-style: none; padding: 0; margin: .5rem 0; }
+.acts li { display: flex; flex-direction: column; align-items: flex-start; gap: .2rem; margin: .8rem 0; }
+.acts small { line-height: 1.35; }
+.row details summary, .acts summary { min-height: 44px; display: flex; align-items: center; cursor: pointer; color: var(--bad); }
 .tree, .tree ul { list-style: none; margin: 0; padding-left: 0; }
 .tree ul { margin-left: .4rem; padding-left: .9rem; border-left: 2px solid #3a4564; }
 .tree li { margin: .35rem 0; overflow-wrap: anywhere; } .tree .who { font-weight: 600; } .tree .me > .who { color: var(--gold); }

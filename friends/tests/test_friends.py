@@ -282,6 +282,51 @@ class Test(unittest.TestCase):
             auth.execute("COMMIT")
         return found is not None
 
+    def reissue(self, by, number, status=200):
+        self.assertEqual(by.ask("reissue", {"n": number}), status, by.text)
+        found = re.search(r"/friends/#([\w-]+)", by.text)
+        return found and found[1]
+
+    def test_inviter_gives_the_same_account_again(self):
+        friend = self.guest()
+        self.owner.ask("manage", {"n": friend.number, "do": "trust"})
+        guest = self.guest(friend)
+        friend.ask("letter", {"text": "x"})
+        code = self.reissue(friend, guest.number)
+        self.assertEqual(guest.state(), "in")           # nothing ends before the link is used
+        new = Browser()
+        self.assertEqual(new.ask("enter", {"code": code}), 303)
+        new.ask()
+        self.assertIn(f"№{guest.number},", new.text)
+        self.assertIn("новую ссылку", new.text)
+        self.assertEqual(guest.state(), "out")
+        self.assertEqual(Browser().ask("enter", {"code": code}), 403)
+
+    def test_only_the_inviter_or_the_owner_reissues(self):
+        friend = self.guest()
+        self.owner.ask("manage", {"n": friend.number, "do": "trust"})
+        guest, other = self.guest(friend), self.guest()
+        self.assertIsNone(self.reissue(other, guest.number, 403))
+        self.assertIsNone(self.reissue(guest, friend.number, 403))
+        first = self.reissue(self.owner, guest.number)
+        second = self.reissue(friend, guest.number)      # the newer link takes back the older
+        self.assertEqual(Browser().ask("enter", {"code": first}), 403)
+        self.owner.ask("manage", {"n": friend.number, "do": "pause"})
+        self.assertEqual(Browser().ask("enter", {"code": second}), 403)
+
+    def test_reissue_limits(self):
+        friend = self.guest()
+        self.owner.ask("manage", {"n": friend.number, "do": "trust"})
+        guest = self.guest(friend)
+        for _ in range(friends.BACK_MAX):
+            self.reissue(friend, guest.number)
+        self.assertIsNone(self.reissue(friend, guest.number, 409))
+        code = self.reissue(self.owner, guest.number)   # the owner has no such limit
+        self.owner.ask("manage", {"n": guest.number, "do": "close"})
+        self.assertEqual(Browser().ask("enter", {"code": code}), 403)
+        self.owner.ask()
+        self.assertIn("отклонена", self.owner.text)
+
     def test_no_desk_no_bots(self):
         self.owner.ask()
         self.assertNotIn("Пригласить бота", self.owner.text)

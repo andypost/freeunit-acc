@@ -12,6 +12,14 @@ owner also invites, pauses and removes the bots of the desk there.
 | `install.sh` | adds the application to the FreeUnit of the desk; the desk with `auth.db` must be there first |
 | `tests/` | `python3 -I -m unittest discover -s friends/tests` |
 
+A guest who lost the sign-in asks the inviter, outside the page: there is no
+e-mail. "New sign-in link" makes a link into the same account. It lives a day;
+when it is used, the earlier sign-ins end. The inviter may do this 3 times in 30
+days for one person they invited, not after pause, closing or the end of access.
+The owner may do it for anyone who is not closed. Each link and each refusal is
+in the journal, and the guest sees the date. The inviter could use the link
+themselves and read the guest's letters: the page says so.
+
 `bots.py` comes from [../desk](../desk/); the install copies it beside `friends.py`.
 
 A bot of somebody else is a guest: 5 letters waiting and 20 a day, 10 notes,

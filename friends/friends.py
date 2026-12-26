@@ -45,6 +45,8 @@ ACCESS = {"invited": 90 * DAY, "trusted": 365 * DAY, "owner": 3650 * DAY}
 PLACES = 2                              # people that one trusted person answers for at a time
 OWNER_IDLE = 30 * DAY                  # the owner's sign-in ends after this time without a visit
 LINKS_MAX = 20                          # unused links of the owner
+BACK_LIFE = DAY                         # a new link to an account that exists
+BACK_MAX = 3                            # new links that an inviter may make for one person in 30 days
 LETTERS_DAY = {"invited": 5, "trusted": 20, "owner": 500}
 TEXT_MAX, NAME_MAX, BODY_MAX = 2000, 40, 30_000
 ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"
@@ -72,6 +74,13 @@ WORDS = {
         "copy": "Скопировать", "scan": "Пусть гость наведёт телефон на код и нажмёт «Войти». Код живёт 2 минуты.",
         "scan_device": "Наведите на код новое устройство или введите там эти буквы. Код живёт 2 минуты.",
         "same": "На другом экране то же число?", "yes": "Да, это мой гость", "yes_device": "Да, это я", "no": "Нет",
+        "yours": "Кого вы пригласили", "reissue": "Новая ссылка для входа",
+        "reissue_about": "Если гость потерял вход, сделайте новую ссылку и отправьте её лично. Аккаунт и письма останутся. Кто откроет ссылку, тот и войдёт в этот аккаунт и увидит его письма.",
+        "back_ready": "Ссылка на тот же аккаунт готова. Она на один вход и живёт сутки. Отправьте её лично. Когда по ней войдут, прежние входы гостя погаснут. Второй раз мы её не покажем.",
+        "reissued": "Вам выдавали новую ссылку для входа, вход по ней",
+        "back_expired": "Срок доступа вышел, продлить его может только Andy.",
+        "back_many": "Новые ссылки для этого гостя на этот месяц кончились. Напишите Andy.",
+        "back_closed": "Сейчас новую ссылку этому гостю сделать нельзя. Напишите Andy.",
         "branch": "Ваша ветка", "came": "Вас позвали", "bot": "бот", "stopped": "остановлен",
         "everywhere": "Выйти на всех устройствах",
         "back": "Назад", "unused": "Неиспользованные ссылки", "revoke": "Отозвать", "guests": "Ваши гости",
@@ -98,6 +107,13 @@ WORDS = {
         "copy": "Copy", "scan": "Your guest points a phone at the code and presses \"Come in\". The code lives 2 minutes.",
         "scan_device": "Point the new device at the code, or type these letters there. The code lives 2 minutes.",
         "same": "Is the same number on the other screen?", "yes": "Yes, this is my guest", "yes_device": "Yes, this is me", "no": "No",
+        "yours": "People you invited", "reissue": "New sign-in link",
+        "reissue_about": "If your guest lost the sign-in, make a new link and send it in person. The account and its letters stay. Whoever opens the link gets into this account and sees its letters.",
+        "back_ready": "A link to the same account is ready. It works once and lives one day. Send it in person. When somebody comes in by it, the earlier sign-ins of the guest end. We do not show it again.",
+        "reissued": "A new sign-in link was made for you and used on",
+        "back_expired": "The access has ended, only Andy can renew it.",
+        "back_many": "There are no more new links for this guest this month. Write to Andy.",
+        "back_closed": "A new link for this guest cannot be made now. Write to Andy.",
         "branch": "Your branch", "came": "You were invited by", "bot": "bot", "stopped": "stopped",
         "everywhere": "Sign out on every device",
         "back": "Back", "unused": "Unused links", "revoke": "Take back", "guests": "Your guests",
@@ -131,6 +147,8 @@ def database():
     db.execute("""CREATE TABLE IF NOT EXISTS invites (
         id INTEGER PRIMARY KEY AUTOINCREMENT, hash TEXT NOT NULL UNIQUE, person INTEGER NOT NULL, kind TEXT NOT NULL,
         state TEXT NOT NULL DEFAULT 'new', end INTEGER NOT NULL, number TEXT)""")
+    if "back" not in [c["name"] for c in db.execute("PRAGMA table_info(invites)")]:
+        db.execute("ALTER TABLE invites ADD COLUMN back INTEGER")
     db.execute("""CREATE TABLE IF NOT EXISTS sessions (
         hash TEXT PRIMARY KEY, person INTEGER, invite INTEGER, made INTEGER NOT NULL)""")
     if "seen" not in [c["name"] for c in db.execute("PRAGMA table_info(sessions)")]:
@@ -162,6 +180,9 @@ def switch(db, who, name, value):
     if not value:       # a link that was sent before must not come back to life later
         db.execute("""UPDATE invites SET state = 'dead' WHERE state IN ('new', 'waiting') AND kind IN ('link', 'qr')
                       AND (? = 'all' OR person IN (SELECT id FROM people WHERE level = 'trusted'))""", (name,))
+        if name == "all":
+            db.execute("""UPDATE invites SET state = 'dead' WHERE state = 'new' AND kind = 'return'
+                          AND person IN (SELECT id FROM people WHERE level != 'owner')""")
     note(db, who, f"приглашения{' от доверенных' if name == 'trusted' else ''}: {'включены' if value else 'выключены'}")
 
 
@@ -206,7 +227,44 @@ def works(db, invite):
     host = person_of(db, invite["person"])
     if host["state"] != "open" or host["end"] <= now():
         return False
+    if invite["kind"] == "return":
+        guest = person_of(db, invite["back"])
+        if guest["state"] == "closed" or guest["end"] <= now():
+            return False
+        return host["level"] == "owner" or (is_on(db, "owner") and guest["state"] == "open"
+                                            and guest["level"] == "invited" and guest["inviter"] == host["id"])
     return invite["kind"] in ("device", "owner") or is_on(db, host["level"])
+
+
+def reissue(db, actor, guest):
+    """A new link into an account that exists, made by its inviter or by the owner.
+
+    Return the number and the code of the link and "", or None, None and the name of the message why not.
+    The earlier sign-ins end only when the link is used, so a link that goes astray locks nobody out.
+    """
+    owner = actor["level"] == "owner"
+    if guest is None or guest["level"] == "owner" or not owner and guest["inviter"] != actor["id"]:
+        raise Refused
+    number = guest["id"]
+    why = ""
+    if guest["end"] <= now():
+        why = "back_expired"
+    elif guest["state"] == "closed" or not owner and (guest["state"] != "open" or guest["level"] != "invited"
+                                                      or not is_on(db, "owner")):
+        why = "back_closed"
+    elif not owner and db.execute("SELECT count(*) FROM invites WHERE back = ? AND person = ? AND end > ?",
+                                  (number, actor["id"], now() - 30 * DAY + BACK_LIFE)).fetchone()[0] >= BACK_MAX:
+        why = "back_many"
+    if why:
+        note(db, actor["id"], f"новая ссылка для №{number} отклонена: {why}")
+        return None, None, why
+    db.execute("""UPDATE invites SET state = 'dead' WHERE state IN ('new', 'waiting')
+                  AND (back = ?1 OR person = ?1 AND kind = 'device')""", (number,))
+    code = secrets.token_urlsafe(24)
+    link = db.execute("INSERT INTO invites (hash, person, kind, end, back) VALUES (?, ?, 'return', ?, ?)",
+                      (digest(code), actor["id"], now() + BACK_LIFE, number)).lastrowid
+    note(db, actor["id"], f"приглашение {link}: №{actor['id']} выдал новую ссылку для №{number}")
+    return link, code, ""
 
 
 def let_in(db, invite, session):
@@ -215,6 +273,11 @@ def let_in(db, invite, session):
     if invite["kind"] in ("link", "qr"):
         who = db.execute("INSERT INTO people (inviter, level, made, end) VALUES (?, 'invited', ?, ?)",
                          (invite["person"], now(), now() + ACCESS["invited"])).lastrowid
+    if invite["kind"] == "return":
+        who = invite["back"]
+        db.execute("DELETE FROM sessions WHERE person = ?", (who,))
+        db.execute("UPDATE invites SET state = 'dead' WHERE person = ? AND state IN ('new', 'waiting')", (who,))
+        note(db, who, f"№{who}: вход по новой ссылке от №{invite['person']}, прежние входы погашены")
     db.execute("UPDATE sessions SET person = ? WHERE hash = ?", (who, session))
     db.execute("UPDATE invites SET state = 'used' WHERE id = ?", (invite["id"],))
     note(db, who, f"№{who} вошёл по приглашению {invite['id']} от №{invite['person']}")
@@ -236,7 +299,7 @@ def enter(db, code):
     db.execute("DELETE FROM sessions WHERE person IS NULL AND made < ?", (now() - HOUR,))
     db.execute("INSERT INTO sessions (hash, invite, made, seen) VALUES (?, ?, ?, ?)",
                (digest(secret), invite["id"], now(), now()))
-    if invite["kind"] in ("link", "owner"):
+    if invite["kind"] in ("link", "owner", "return"):
         let_in(db, invite, digest(secret))
     else:
         db.execute("UPDATE invites SET state = 'waiting', number = ?, end = ? WHERE id = ?",
@@ -263,7 +326,7 @@ def close(db, who, person):
     number = person["id"]
     db.execute("UPDATE people SET state = 'closed' WHERE id = ?", (number,))
     db.execute("DELETE FROM sessions WHERE person = ?", (number,))
-    db.execute("UPDATE invites SET state = 'dead' WHERE person = ? AND state IN ('new', 'waiting')", (number,))
+    db.execute("UPDATE invites SET state = 'dead' WHERE (person = ?1 OR back = ?1) AND state IN ('new', 'waiting')", (number,))
     db.execute("UPDATE people SET state = 'paused' WHERE inviter = ? AND level = 'invited' AND state = 'open'", (number,))
     stop_bots(number)
     note(db, who, f"доступ №{number} закрыт")
@@ -299,8 +362,8 @@ def manage(db, owner, action, person):
 def signout(db, person):
     """End every sign-in of this person, also codes that wait for a new device."""
     db.execute("DELETE FROM sessions WHERE person = ?", (person["id"],))
-    db.execute("UPDATE invites SET state = 'dead' WHERE person = ? AND kind IN ('device', 'owner') AND state IN ('new', 'waiting')",
-               (person["id"],))
+    db.execute("""UPDATE invites SET state = 'dead' WHERE (person = ?1 AND kind IN ('device', 'owner') OR back = ?1)
+                  AND state IN ('new', 'waiting')""", (person["id"],))
     note(db, person["id"], f"№{person['id']} вышел на всех устройствах")
 
 
@@ -438,8 +501,8 @@ def waiting(lang, number):
 def show_code(lang, invite, code, kind):
     w = WORDS[lang]
     url = f"{SITE}{HOME}#{code}"
-    if kind == "link":
-        body = (f'<p>{e(w["link_ready"])}</p><label>{e(w["type"])}<input id="link" readonly value="{e(url)}"></label>'
+    if kind in ("link", "return"):
+        body = (f'<p>{e(w["link_ready" if kind == "link" else "back_ready"])}</p><label>{e(w["type"])}<input id="link" readonly value="{e(url)}"></label>'
                 f'<button id="copy" class="main" type="button">{e(w["copy"])}</button>')
     else:
         text = w["scan_device" if kind == "device" else "scan"]
@@ -494,12 +557,65 @@ def invite_part(db, person, w):
     return out + "</section>"
 
 
+def guests_part(db, person, w):
+    """The people that this person invited, each with a way back into their account."""
+    rows = db.execute("SELECT * FROM people WHERE inviter = ? AND level = 'invited' AND state = 'open' ORDER BY id",
+                      (person["id"],)).fetchall()
+    if not rows:
+        return ""
+    out = "".join(f'<div class="row"><span>№{p["id"]} {e(p["name"])}</span>{button("reissue", w["reissue"], n=p["id"])}</div>'
+                  for p in rows)
+    return f'<section><h2>{e(w["yours"])}</h2><p><small>{e(w["reissue_about"])}</small></p>{out}</section>'
+
+
+def reissued_part(db, person, w):
+    """Tell a person that somebody made a new way into their account."""
+    row = db.execute("SELECT max(made) AS made FROM log WHERE person = ? AND text LIKE '%вход по новой ссылке%'",
+                     (person["id"],)).fetchone()
+    return f'<p><small>{e(w["reissued"])} {day(row["made"])}.</small></p>' if row["made"] else ""
+
+
 def device_part(w, person):
     out = ('<section class="row">' + button("new", w["device"], kind="device") + button("leave", w["leave"])
            + button("signout", w["everywhere"]))
     if person["level"] != "owner":
         out += f'<details><summary>{e(w["erase"])}</summary>{button("erase", w["erase_sure"], "bad")}</details>'
     return out + "</section>"
+
+
+def act_row(control, hint):
+    """A button and, under it, what happens, to whom, and whether it can be taken back."""
+    return f'<li>{control}<small>{e(hint)}</small></li>'
+
+
+def sure(summary, control):
+    """A step that cannot be taken back asks a second time."""
+    return f'<details><summary>{e(summary)}</summary>{control}</details>'
+
+
+def person_acts(p, w):
+    n = p["id"]
+    rows = []
+    if p["level"] == "trusted":
+        rows.append(act_row(button("manage", "Запретить приглашать", n=n, do="untrust"),
+                            "Не сможет звать новых, доступ станет на 90 дней с сегодня. Неиспользованные ссылки погаснут, гости останутся."))
+    else:
+        rows.append(act_row(button("manage", "Разрешить приглашать", n=n, do="trust"),
+                            f"Сможет звать своих гостей, не больше {PLACES} сразу, доступ на год. Это можно отменить."))
+    rows.append(act_row(button("reissue", w["reissue"], n=n),
+                        "Если вход потерян: тот же аккаунт и письма. Когда по ссылке войдут, прежние входы погаснут."))
+    if p["state"] == "open":
+        rows.append(act_row(button("manage", "Приостановить доступ", n=n, do="pause"),
+                            "Не сможет писать и приглашать, боты остановятся, ссылки погаснут. Доступ можно вернуть."))
+    else:
+        rows.append(act_row(button("manage", "Вернуть доступ", n=n, do="open"),
+                            "Снова сможет писать и приглашать. Боты останутся на паузе, включайте их по одному."))
+    term = "на год" if p["level"] == "trusted" else f"на {ACCESS[p['level']] // DAY} дней"
+    rows.append(act_row(button("manage", f"Продлить доступ {term}", n=n, do="renew"),
+                        "Срок считается с сегодняшнего дня. Укоротить потом нельзя, только приостановить или закрыть."))
+    rows.append(act_row(sure("Закрыть доступ навсегда", button("manage", "Да, закрыть навсегда", "bad", n=n, do="close")),
+                        "Выйдет везде, боты остановятся, его гости встанут на паузу. Вернуть нельзя, письма останутся."))
+    return f'<ul class="acts">{"".join(rows)}</ul>'
 
 
 def show_secret(name, secret, title, about, text):
@@ -564,11 +680,15 @@ def bot_part(db, owner, rows, halted):
         out += (f'<article class="card"><h3>{e(b["name"])} <span class="chip">{"чужой" if b["guest"] else "ваш"}</span> '
                 f'<span class="chip {tone}">{state}</span></h3>'
                 f'<p><small>хозяин {e(host)} · {"был " + day(last) if last else "ещё не заходил"} · писем за сутки '
-                f'{"—" if today is None else today} из {most} · доступ до {day(b["final_end"])}</small></p>{warning}<div class="row">'
-                + button("bot", "Снять паузу" if b["paused"] else "Пауза", do="resume" if b["paused"] else "pause", **hidden)
-                + button("bot", "Продлить", do="extend", **hidden) + button("bot", "Новый код", do="code", **hidden)
-                + f'<details><summary>Отозвать</summary>{button("bot", "Да, отозвать " + b["name"], "bad", do="remove", **hidden)}</details>'
-                + "</div></article>")
+                f'{"—" if today is None else today} из {most} · доступ до {day(b["final_end"])}</small></p>{warning}<ul class="acts">'
+                + (act_row(button("bot", "Включить бота", do="resume", **hidden), "Снова сможет брать задания и писать.") if b["paused"]
+                   else act_row(button("bot", "Остановить бота", do="pause", **hidden), "Стол не примет его запросы. Включить можно в любой момент."))
+                + act_row(button("bot", "Продлить на 30 дней", do="extend", **hidden), "30 дней добавятся к сроку доступа этого бота.")
+                + act_row(button("bot", "Новый код браузера", do="code", **hidden),
+                          "Для бота, который забывает вход. Прежний код перестанет работать.")
+                + act_row(sure("Убрать бота", button("bot", "Да, убрать " + b["name"], "bad", do="remove", **hidden)),
+                          "Больше не сможет входить. Вернуть нельзя, его письма останутся.")
+                + "</ul></article>")
     if not rows:
         out += "<p>Ботов пока нет.</p>"
     hosts = "".join(f'<option value="{i}">№{i} {e(p["name"])}</option>' for i, p in people.items() if p["level"] != "owner")
@@ -579,7 +699,8 @@ def bot_part(db, owner, rows, halted):
             f'<p><small>Чужому боту: {bots.GUEST_DAY} писем в сутки, {bots.GUEST_WAITING} ждут проверки, читает только свои задания.</small></p>')
     out += ('<div class="row"><span>Чужие боты: ' + ('<b class="off">остановлены</b>' if halted else '<b class="on">работают</b>') + "</span>"
             + button("guests", "Включить" if halted else "Остановить всех", "main" if halted else "bad",
-                     value="open" if halted else "stop") + "</div>")
+                     value="open" if halted else "stop") + "</div>"
+            "<p><small>Касается только чужих ботов, ваши работают дальше. Переключить можно в любой момент.</small></p>")
     return out + "</section>"
 
 
@@ -596,11 +717,12 @@ def friend_page(db, lang, person, notice=""):
     hello = w["hello"] + (", " + person["name"] if person["name"] else "") + "!"
     return page(lang, f'<p class="hello">{e(hello)}</p>'
                 f'<p>№{person["id"]}, {e(w["level_" + person["level"]])}. {e(w["until"])} {day(person["end"])}.</p>'
+                + reissued_part(db, person, w) +
                 f'<p><a class="main" href="/town/">{e(w["town"])}</a></p>'
                 f'<form method="post" action="{HOME}name"><label>{e(w["name"])}<input name="name" maxlength="{NAME_MAX}" '
                 f'value="{e(person["name"])}"></label><button>{e(w["save"])}</button></form>'
                 f'<section><h2>{e(w["letters"])}</h2>{letters_of(db, person, w)}{letter_form(w["write"], w)}</section>'
-                + branch_view(branch_of(db, person, all_bots()[0]), w) + invite_part(db, person, w) + device_part(w, person), notice)
+                + branch_view(branch_of(db, person, all_bots()[0]), w) + guests_part(db, person, w) + invite_part(db, person, w) + device_part(w, person), notice)
 
 
 def owner_page(db, owner, notice=""):
@@ -625,11 +747,8 @@ def owner_page(db, owner, notice=""):
         body += (f'<details class="person"><summary>№{p["id"]} {name} <small>{w["level_" + p["level"]]}{states[p["state"]]}{ended}</small></summary>'
                  f'<p>Пригласил: {by}, {day(p["made"])}. Доступ до {day(p["end"])}. Был: {day(seen[p["id"]]) if p["id"] in seen else "давно или ещё нет"}.</p>{letters_of(db, p, w, True)}')
         if p["state"] != "closed":
-            body += letter_form("Ответ", w, p["id"]) + '<div class="row">'
-            body += button("manage", "Снять доверие" if p["level"] == "trusted" else "Доверяю", n=p["id"],
-                           do="untrust" if p["level"] == "trusted" else "trust")
-            body += button("manage", "Пауза" if p["state"] == "open" else "Снять паузу", n=p["id"], do="pause" if p["state"] == "open" else "open")
-            body += button("manage", "Продлить", n=p["id"], do="renew") + button("manage", "Закрыть доступ", "bad", n=p["id"], do="close") + "</div>"
+            body += letter_form("Ответ", w, p["id"])
+            body += person_acts(p, w)
         body += "</details>"
     if not people:
         body += "<p>Пока никого нет.</p>"
@@ -713,6 +832,11 @@ def act(db, person, path, form, lang, session):
             raise Refused
         number, code = new_invite(db, person, kind)
         return 200, show_code(lang, number, code, kind), []
+    if path == "reissue":
+        number, code, why = reissue(db, person, person_of(db, number_of(form.get("n"))))
+        if why:
+            return 409, home(db, person, lang, WORDS[lang][why]), []
+        return 200, show_code(lang, number, code, "return"), []
     if path == "confirm":
         confirm(db, person, number_of(form.get("n")), form.get("yes") == "1")
     elif path == "revoke":
@@ -801,7 +925,7 @@ def serve(environ, path, lang):
     return result
 
 
-REASONS = {200: "OK", 303: "See Other", 403: "Forbidden", 404: "Not Found", 405: "Method Not Allowed", 429: "Too Many Requests"}
+REASONS = {200: "OK", 303: "See Other", 403: "Forbidden", 404: "Not Found", 409: "Conflict", 405: "Method Not Allowed", 429: "Too Many Requests"}
 POLICY = ("default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; form-action 'self'; "
           "base-uri 'none'; frame-ancestors 'none'")
 
