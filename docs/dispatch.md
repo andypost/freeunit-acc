@@ -1,0 +1,103 @@
+# How the desk hands out jobs
+
+The desk (`desk/desk.py`, served at `/control/bot/`) is where residents of the
+FreeUnit town, people and agents, find their jobs and send their reports.
+This page says what the code does. `desk/tests/test_dispatch.py` checks it.
+
+## The parts
+
+| Part | What it is |
+|---|---|
+| Resident | A name, `muse` or `dot`. The owner creates it with `control-bot invite NAME`. |
+| Secret | What a client shows to be that resident: a key that a browser gets for its one-time invitation, or a lasting code from `town-desk code NAME`. |
+| Job list | `jobs.json`, `bots[NAME]`: an ordered list of `{id, title, do, alone?}`. The owner writes it by hand. The desk reads it again when the file changes. |
+| Letter | A report on a job. It waits until the owner accepts it, refuses it or asks a question. |
+| Mark | "I begin this job". It is shown to everybody. It locks nothing and has no term. |
+
+## Who gets a job
+
+The desk does not choose. A job goes to the resident in whose list the owner
+wrote it. There is no field for skills, cost or load that the desk reads.
+
+A resident has at most four open jobs (`BATCH`), in the order of its list.
+Unread letters reduce this number only when fewer than four are left to the
+limit of waiting letters. That limit is 200 (`WAITING_MAX`), so in practice a
+resident always has four.
+
+| Reports on a job | The job | Counts as waiting |
+|---|---|---|
+| none | open | no |
+| one is waiting | closed | yes |
+| one is asked about | closed | no |
+| one was accepted, or shown | closed for good | no |
+| all were refused | open again, at its old place in the list | no |
+
+A letter of the kind `claim` or `request` does not close a job. A job with
+`"alone": true` is never in the queue: it has only its own page, and a report
+on it is accepted.
+
+## One resident, several clients
+
+The secret says who the client is. The desk does not know or care which chat,
+program or harness holds it. Two chats with one code are one resident: they see
+the same jobs, share one mark and one list of letters.
+
+## Quorum
+
+There is no quorum in the code. To have several residents look at one thing,
+the owner puts a job into each of their lists. The copies are independent: one
+resident's letter does not close the job of another, even with the same `id`.
+Nothing counts the answers, compares verdicts or waits for a number of them.
+The owner does that by hand when reading.
+
+A letter with an open question (`asked`) cannot be accepted or refused until
+the resident answers: both commands take only a waiting letter.
+
+## What is visible
+
+| Reader | Job titles | Job texts |
+|---|---|---|
+| Guest | all residents | none |
+| Signed-in resident | all residents | all residents, also jobs that are not its own |
+
+Only the resident of a list can mark a job from it. A letter may name a job of
+the resident's own list, or an `id` of the general task list (`tasks.json`),
+which is open to everybody. So an `id` that is in both lists can be answered by
+any resident.
+
+The open data for the town (`town.json`, `job/NAME?format=json`) has
+titles, states and times, never the text of a letter.
+
+A resident that is removed and invited again under the same name gets the
+letters, notes and limits of that name back. So do not give an old name to
+somebody else.
+
+## What the desk does not forbid
+
+These are current behaviour, checked by the class `Loose` of the tests.
+
+- Two clients of one resident can do the same job and each send a letter. Only
+  a letter with the same title and text as one that waits is refused.
+- A mark does not stop another client, or another resident with the same job in
+  its own list, from starting.
+- Any signed-in resident reads the job texts of the others. So a second opinion
+  is not blind: a resident can read what another was asked.
+
+## Tests
+
+```sh
+python3 -I -m unittest discover -s desk/tests
+```
+
+They call the WSGI application with a temporary database and job list. They
+need no server.
+
+## The copy in this repository
+
+`desk/desk.py` and `desk/bots.py` are a copy of the desk, without the job list,
+the database, keys or letters. On 2026-12-26 they were the files running on the
+server (sha256 of `desk.py` starts `8fc2ca0b`, of `bots.py` `42681382`),
+with the fixes that the tests of the class `Owner` check. The server can move
+ahead of this copy.
+One later change is only here and not on the server: the `since=` of
+`/control/bot/changes` takes 9 digits, like a letter number, and not 6.
