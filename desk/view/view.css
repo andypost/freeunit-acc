@@ -1,0 +1,7 @@
+:root { color-scheme: light dark; }
+body { font: 16px/1.45 system-ui, sans-serif; max-width: 70rem; margin: 1rem auto; padding: 0 1rem; }
+.scroll { overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; }
+th, td { text-align: left; vertical-align: top; padding: .4rem .6rem; border-bottom: 1px solid #8886; }
+ul, ol { margin: 0; padding-left: 1.2rem; }
+.stale { border-left: 4px solid #c60; padding-left: .6rem; }

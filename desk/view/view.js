@@ -1,0 +1,49 @@
+"use strict";
+// Shows debug.json of "town-desk debug". All text of the file is set as text, never as HTML.
+
+const KIND = { read: "читает", search: "ищет", run: "запускает", write: "пишет", wait: "ждёт", done: "закончил ход" };
+const STATE = { open: "не начато", taken: "в работе", sent: "сдано", asked: "есть вопрос" };
+const WHAT = { take: "начал", back: "вернул", send: "сдал", add: "дополнил", ask: "получил вопрос", accept: "принято", refuse: "отклонено", note: "записка" };
+const REFRESH = 30000, STALE = 5 * 60000;
+
+const byId = (id) => document.getElementById(id);
+const el = (tag, text) => {
+  const node = document.createElement(tag);
+  if (text !== undefined) node.textContent = text;
+  return node;
+};
+const clock = (at) => at ? new Date(at).toLocaleString("ru", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }) : "нет записей";
+
+function doing(move) {
+  if (move.what !== "step") return [WHAT[move.what] || move.what, move.id, move.to && "для " + move.to].filter(Boolean).join(" ");
+  return [KIND[move.kind] || move.kind, move.text, move.id && "(" + move.id + ")"].filter(Boolean).join(" ");
+}
+
+function agent(a) {
+  const row = el("tr");
+  const jobs = el("ul");
+  for (const j of a.jobs) jobs.append(el("li", `${STATE[j.state] || j.state}: ${j.title}`));
+  const cell = el("td");
+  cell.append(a.jobs.length ? jobs : "нет");
+  row.append(el("th", a.name), el("td", a.step ? `${doing(a.step)}, ${clock(a.step.at)}` : "шагов не присылал"), cell, el("td", clock(a.seen)));
+  return row;
+}
+
+async function load() {
+  try {
+    const answer = await fetch("debug.json", { cache: "no-store" });
+    if (!answer.ok) throw new Error(answer.status);
+    const data = await answer.json();
+    byId("agents").replaceChildren(...data.agents.map(agent));
+    byId("moves").replaceChildren(...data.moves.slice().reverse().map((m) => el("li", `${clock(m.at)} ${m.bot}: ${doing(m)}`)));
+    const stale = Date.now() - Date.parse(data.at) > STALE;
+    byId("state").textContent = `Данные на ${clock(data.at)}.` + (stale ? " Они старые: проверьте, пишется ли файл." : "");
+    byId("state").className = stale ? "stale" : "";
+  } catch (why) {
+    byId("state").textContent = `Не удалось прочитать debug.json (${why.message}).`;
+    byId("state").className = "stale";
+  }
+}
+
+load();
+setInterval(load, REFRESH);

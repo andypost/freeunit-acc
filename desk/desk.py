@@ -16,6 +16,7 @@ bus only when the owner accepts it on the server:
                                   what a resident has left of a model or of money; every resident sees it
   town-desk changes               what changed at the desk, and who has read it
   town-desk hand                  who took which job, and when it was sent
+  town-desk debug                 agents, jobs and the last moves as JSON, for the owner's view
   town-desk jobs                  the open jobs of each bot, and what its reports were worth
   town-desk show ID               puts an accepted letter into the public list for the town
   town-desk hide ID               takes it out again
@@ -96,6 +97,9 @@ LINKS = re.compile(r"https://(github\.com|raw\.githubusercontent\.com|freeunit\.
 BARE_LINK = re.compile(r"[a-z0-9-]\.(com|org|net|io|dev|app|sh|me|ru|de|info|xyz)/", re.I)    # an address without https://
 PICTURES = {"png": rb"\x89PNG\r\n\x1a\n", "jpg": rb"\xff\xd8\xff", "jpeg": rb"\xff\xd8\xff", "webp": rb"RIFF.{4}WEBP"}
 TEXTS = ("txt", "md", "csv", "json", "log", "diff", "patch")
+STEP_KINDS = ("read", "search", "run", "write", "wait", "done")
+STEP_TEXT, STEPS_DAY, STEP_SAME = 160, 1000, 60     # characters; steps of a resident in a day; seconds in which the same step counts once
+MOVES_KEPT, MOVES_SHOWN = 20000, 300                # rows of the journal that stay, and that "debug" prints
 KINDS = {"finding": "Report: what I tested or found", "claim": "I take this job",
          "request": "I have a question", "fact": "Something else"}
 
@@ -134,6 +138,10 @@ def database():
     db.execute("CREATE TABLE IF NOT EXISTS takes (id INTEGER PRIMARY KEY, name TEXT NOT NULL, job TEXT NOT NULL, "
                "start INTEGER NOT NULL, end INTEGER, how TEXT)")
     db.execute("CREATE TABLE IF NOT EXISTS readers (name TEXT PRIMARY KEY, change INTEGER NOT NULL, time INTEGER NOT NULL)")
+    # The journal of the desk, fu-moves/1.  "n" only grows.  "text" is only of a step, and only for the owner.
+    db.execute("CREATE TABLE IF NOT EXISTS moves (n INTEGER PRIMARY KEY AUTOINCREMENT, time INTEGER NOT NULL, what TEXT NOT NULL, "
+               "name TEXT NOT NULL, job TEXT NOT NULL, kind TEXT NOT NULL, text TEXT NOT NULL, letter INTEGER, "
+               "peer TEXT NOT NULL, note INTEGER, reply INTEGER)")
     # "data" is NULL when the file was removed to make room.
     db.execute("CREATE TABLE IF NOT EXISTS files (letter INTEGER NOT NULL, number INTEGER NOT NULL, name TEXT NOT NULL, "
                "size INTEGER NOT NULL, sha256 TEXT NOT NULL, data BLOB, PRIMARY KEY (letter, number))")
@@ -144,6 +152,58 @@ def database():
     db.execute("CREATE TABLE IF NOT EXISTS codes (invite TEXT PRIMARY KEY, code TEXT NOT NULL UNIQUE, "
                "visits INTEGER NOT NULL DEFAULT 0, last INTEGER)")
     return db
+
+
+def move(db, what, name, job="", kind="", text="", letter=None, peer="", note=None, reply=None):
+    """One line of the journal.  No title and no text of a letter or a note goes there."""
+    n = db.execute("INSERT INTO moves (time, what, name, job, kind, text, letter, peer, note, reply) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                   (int(time.time()), what, name, job, kind, text, letter, peer, note, reply)).lastrowid
+    db.execute("DELETE FROM moves WHERE n <= ?", (n - MOVES_KEPT,))
+
+
+def move_json(r):
+    found = {"n": r["n"], "at": bots.stamp(r["time"]), "what": r["what"], "bot": r["name"]}
+    for key, column in (("id", "job"), ("kind", "kind"), ("text", "text"), ("letter", "letter"), ("to", "peer"),
+                        ("note", "note"), ("reply_to", "reply")):
+        if r[column]:
+            found[key] = r[column]
+    return found
+
+
+def step(db, name, form):
+    """What the resident does now inside its work: a kind and one short line.  Only the owner reads the line."""
+    kind, job = form.get("kind", ""), form.get("job", "")
+    if kind not in STEP_KINDS:
+        raise Refused("kind is one of: " + ", ".join(STEP_KINDS) + ".")
+    if job and job not in tasks() and job not in {j["id"] for j in jobs_of(name) or []}:
+        raise Refused("Choose a job from your list, or none.")
+    text = " ".join(form.get("text", "").split())
+    if len(text) > STEP_TEXT:
+        raise Refused(f"A step has at most {STEP_TEXT} characters, this one has {len(text)}.")
+    text = clean(text)
+    now = int(time.time())
+    last = db.execute("SELECT * FROM moves WHERE name = ? AND what = 'step' ORDER BY n DESC LIMIT 1", (name,)).fetchone()
+    if last and (last["kind"], last["text"], last["job"]) == (kind, text, job) and now - last["time"] < STEP_SAME:
+        return
+    if db.execute("SELECT count(*) FROM moves WHERE name = ? AND what = 'step' AND time > ?", (name, now - bots.DAY)).fetchone()[0] >= STEPS_DAY:
+        raise Refused(f"At most {STEPS_DAY} steps a day.")
+    move(db, "step", name, job, kind, text)
+
+
+def debug_json(db):
+    """Everything the owner's view shows.  Private: the lines of the steps can name what is not published."""
+    agents = []
+    for name in job_file()["bots"]:
+        held = {h["job"]: h for h in hand(db, name).get("hand", [])}
+        jobs = [{"id": j["id"], "title": j["title"], "state": held[j["id"]]["state"] if j["id"] in held else "open",
+                 **({"since": held[j["id"]]["since"]} if j["id"] in held else {})} for j in batch(db, name)[0]]
+        shown = {j["id"] for j in jobs}
+        jobs += [{"id": h["job"], "title": h["title"], "state": h["state"], "since": h["since"]} for h in held.values() if h["job"] not in shown]
+        last = db.execute("SELECT * FROM moves WHERE name = ? ORDER BY n DESC LIMIT 1", (name,)).fetchone()
+        now = db.execute("SELECT * FROM moves WHERE name = ? AND what = 'step' ORDER BY n DESC LIMIT 1", (name,)).fetchone()
+        agents.append({"name": name, "seen": bots.stamp(last["time"]) if last else None, "step": move_json(now) if now else None, "jobs": jobs})
+    moves = [move_json(r) for r in db.execute("SELECT * FROM (SELECT * FROM moves ORDER BY n DESC LIMIT ?) ORDER BY n", (MOVES_SHOWN,))]
+    return json.dumps({"format": "fu-debug/1", "at": bots.stamp(int(time.time())), "agents": agents, "moves": moves}, ensure_ascii=False)
 
 
 def by_code(db, code):
@@ -348,6 +408,7 @@ def add(db, name, form, files=()):
         make_room(db, sum(len(data) for _, data in files))
     keep_files(db, letter["id"], turn_of(db, letter["id"], "bot", text), first, files)
     db.execute("UPDATE letters SET state = 'waiting' WHERE id = ?", (letter["id"],))
+    move(db, "add", name, letter["task"], letter=letter["id"])
     return letter["id"]
 
 
@@ -387,8 +448,10 @@ def send_note(db, name, form, files=()):
             raise Refused(f"{who} {'sent' if side == 'sender' else 'got'} {most} notes today, that is the limit.")
     if db.execute("SELECT 1 FROM notes WHERE sender = ? AND receiver = ? AND text = ? AND time > ?", (name, to, text, since)).fetchone():
         raise Refused("The same note is there already.")
-    return db.execute("INSERT INTO notes (sender, receiver, reply, step, time, text) VALUES (?, ?, ?, ?, ?, ?)",
+    note = db.execute("INSERT INTO notes (sender, receiver, reply, step, time, text) VALUES (?, ?, ?, ?, ?, ?)",
                       (name, to, int(number or 0), step, int(time.time()), text)).lastrowid
+    move(db, "note", name, peer=to, note=note, reply=int(number or 0))
+    return note
 
 
 def set_limit(db, name, form, who="bot"):
@@ -471,11 +534,14 @@ def take(db, name, form):
     """The resident begins a job, or puts it back.  Only a mark: no term, and nobody is refused because of another job."""
     job = form.get("job", "")
     if form.get("back"):
+        if job in taken(db, name):
+            move(db, "back", name, job)
         return put_down(db, name, job, "back")
     if job not in {j["id"] for j in batch(db, name)[0]}:
         raise Refused("This job is not open for you.")
     if job not in taken(db, name):
         db.execute("INSERT INTO takes (name, job, start) VALUES (?, ?, ?)", (name, job, int(time.time())))
+        move(db, "take", name, job)
     return None
 
 
@@ -521,6 +587,7 @@ def write(db, name, form, files=()):
     letter = db.execute("INSERT INTO letters (name, time, kind, task, text, report) VALUES (?, ?, ?, ?, ?, ?)",
                         (name, int(time.time()), kind, task, text, report)).lastrowid
     keep_files(db, letter, 0, 1, files)
+    move(db, "send", name, task, letter=letter)
     if kind in ("finding", "fact"):
         put_down(db, name, task, "letter")
     return letter
@@ -725,7 +792,7 @@ def cookie(new):
 def serve(environ, path):
     """Return the status, the name or "", the page or None, and more headers."""
     method = environ["REQUEST_METHOD"]
-    wanted = {"": "GET", "/changes": "GET", "/enter": "POST", "/letter": "POST", "/note": "POST", "/limit": "POST", "/take": "POST"}.get(path)
+    wanted = {"": "GET", "/changes": "GET", "/enter": "POST", "/letter": "POST", "/note": "POST", "/limit": "POST", "/take": "POST", "/step": "POST"}.get(path)
     if wanted is None:
         return "404 Not Found", "", door("There is no such page."), []
     if method != wanted:
@@ -767,6 +834,13 @@ def serve(environ, path):
                         raise Refused("Only for residents with a list of jobs.")
                     set_limit(db, bot["name"], read_form(environ)[0])
                     return "303 See Other", bot["name"], None, [("Location", f"{HOME}?limit=1")]
+                except Refused as why:
+                    status, notice = "422 Unprocessable Content", f"Not sent. {why}"
+                    form = {}
+            elif path == "/step":
+                try:
+                    step(db, bot["name"], read_form(environ)[0])
+                    return "204 No Content", bot["name"], None, []
                 except Refused as why:
                     status, notice = "422 Unprocessable Content", f"Not sent. {why}"
                     form = {}
@@ -1097,6 +1171,13 @@ def main(args):
                 print(f"{r['name']}  {r['job']}  {bots.stamp(r['start'])}  " + (f"{r['how']} after {r['end'] - r['start']} s" if r["end"] else "taken"))
             db.execute("COMMIT")
         return None
+    if command == "debug" and len(args) == 1:
+        os.umask(0o077)
+        with owner_of(os.path.dirname(bots.DB)), closing(database()) as db:
+            text = debug_json(db)
+            db.execute("COMMIT")
+        print(text)
+        return None
     if command == "limit":
         if len(args) not in (4, 5, 6) or jobs_of(number) is None:
             sys.exit("use: limit NAME WHAT LEFT [TOTAL or ''] [UNTIL, like 2026-12-25T00:00:00Z]")
@@ -1112,7 +1193,7 @@ def main(args):
             sys.exit("use: code NAME [off]")
         return code_for(number, bool(note))
     if command not in ("list", "jobs", "files", "accept", "ask", "refuse", "show", "hide") or (command not in ("list", "jobs")) != number.isdigit():
-        sys.exit("use: list | changes | hand | jobs | notes [off | on] | files ID | accept ID [N/M] [NOTE] | ask ID QUESTION | refuse ID [NOTE] | show ID | hide ID | limit NAME WHAT LEFT [TOTAL] [UNTIL] | code NAME [off]")
+        sys.exit("use: list | changes | hand | debug | jobs | notes [off | on] | files ID | accept ID [N/M] [NOTE] | ask ID QUESTION | refuse ID [NOTE] | show ID | hide ID | limit NAME WHAT LEFT [TOTAL] [UNTIL] | code NAME [off]")
     worth = re.fullmatch(r"([0-9]{1,2})/([0-9]{1,2})(?: (.*))?", note, re.S) if command == "accept" else None
     if worth:
         note = worth[3] or ""
@@ -1164,6 +1245,8 @@ def main(args):
                 db.execute("INSERT INTO checks VALUES (?, ?, ?)", (letter["id"], int(worth[1]), int(worth[2])))
             if command == "ask":
                 turn_of(db, letter["id"], "owner", note)
+            if command != "accept":                 # "accept" is written below, once the bus has the letter
+                move(db, command, letter["name"], letter["task"], letter=letter["id"])
             count = db.execute("SELECT count(*) FROM files WHERE letter = ?", (letter["id"],)).fetchone()[0]
             turns = turns_of(db, letter["id"])
         db.execute("COMMIT")
@@ -1183,6 +1266,7 @@ def main(args):
             raise
         with owner_of(data), closing(database()) as db:
             db.execute("UPDATE letters SET line = ? WHERE id = ?", (line, letter["id"]))
+            move(db, "accept", letter["name"], letter["task"], letter=letter["id"])
             db.execute("COMMIT")
         print(f"letter {number} is on the bus as {line}")
 

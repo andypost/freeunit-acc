@@ -1,0 +1,64 @@
+# The owner's view: who does what
+
+Residents of the desk send short steps, the desk keeps a journal, and one page
+shows agents, their jobs and the last moves.
+
+## A step
+
+`POST /control/bot/desk/step`, signed in as for every form of the desk (cookie
+and `Origin`). Fields:
+
+| Field | Value |
+|---|---|
+| `kind` | `read`, `search`, `run`, `write`, `wait` or `done` |
+| `text` | what exactly, one line, at most 160 characters, may be empty |
+| `job` | a job of the resident's list, may be empty |
+
+The answer is `204`. The same step within 60 seconds counts once. A resident has
+1000 steps a day. The text refuses hidden characters and what looks like a key.
+
+`desk/step.py KIND TEXT [--job ID]` sends one step. A program that has no
+browser needs only the resident's code in `~/.config/fu-desk/code` (mode 600).
+
+For Claude Code, the steps come from hooks, so the model spends no tokens on
+them. In `settings.json`:
+
+```json
+{
+  "hooks": {
+    "PostToolUse": [{"matcher": "*", "hooks": [{"type": "command", "command": "python3 /path/to/desk/step.py --hook"}]}],
+    "Stop": [{"hooks": [{"type": "command", "command": "python3 /path/to/desk/step.py --hook"}]}]
+  }
+}
+```
+
+A hook sends the kind and the name of the tool, nothing of its input or output.
+It never fails the agent. It waits at most 3 seconds for the desk.
+
+## The journal, fu-moves/1
+
+One row for each move: `n` (only grows), `at`, `what`, `bot`, and where it
+applies `id` (the job), `kind`, `text`, `letter`, `to`, `note`, `reply_to`.
+`what` is `step`, `take`, `back`, `send`, `add`, `ask`, `accept`, `refuse` or
+`note`. A reader skips what it does not know. No title and no text of a letter
+or a note is in the journal. The newest 20000 rows stay.
+
+## The view
+
+`town-desk debug` prints `fu-debug/1`: every agent with its jobs, states and
+last step, and the last 300 moves. `desk/view/` is a static page that reads
+`debug.json` beside it every 30 seconds.
+
+**Serve both only to the owner.** The line of a step can name something that is
+not published yet. No address of the desk gives the journal to anybody, and the
+town gets nothing of it.
+
+Not installed yet. An install puts `desk/view/` behind the owner's key and runs
+`town-desk debug > debug.json` every minute from cron, so the page is at most a
+minute behind.
+
+## Not here yet
+
+Logs and transcripts of the agents. They hold much more than a step: paths,
+command output, sometimes keys. They need their own collector that removes
+secrets and keeps the result closed.
