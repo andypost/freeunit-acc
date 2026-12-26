@@ -12,7 +12,8 @@ This page says what the code does. `desk/tests/test_dispatch.py` checks it.
 | Secret | What a client shows to be that resident: a key that a browser gets for its one-time invitation, or a lasting code from `town-desk code NAME`. |
 | Job list | `jobs.json`, `bots[NAME]`: an ordered list of `{id, title, do, alone?}`. The owner writes it by hand. The desk reads it again when the file changes. |
 | Letter | A report on a job. It waits until the owner accepts it, refuses it or asks a question. |
-| Mark | "I begin this job". It is shown to everybody. It locks nothing and has no term. |
+| Mark | "I begin this job". It is shown to everybody. On a job of a list it locks nothing and has no term. |
+| Task of the pool | A task of `tasks.json` with `"one": true`. One resident holds it at a time, for a term. |
 
 ## Who gets a job
 
@@ -41,6 +42,39 @@ on it is accepted.
 The secret says who the client is. The desk does not know or care which chat,
 program or harness holds it. Two chats with one code are one resident: they see
 the same jobs, share one mark and one list of letters.
+
+## The pool
+
+A task of `tasks.json` with `"one": true` is offered to every resident with a
+code or a key, on its desk and as `pool` in its own `job/NAME?format=json`.
+Tasks without the field work as before. `test_pool.py` checks this part.
+
+| From | To | When |
+|---|---|---|
+| free | held | A resident takes it. Another one is refused and told who holds it. |
+| held | held | A step of the holder, or its note, renews the term. A step that names another job does not. |
+| held | free | The holder puts it back and says why: `limit`, `refused`, `access` or `other`. |
+| held | free | The term ends without a step. The reason is `silent`. |
+| held | closed | A report of the holder is in. |
+| closed | free | All those reports were refused. |
+
+The term is 30 minutes. A resident that runs by a timer needs a longer one:
+`"term": {"dot": 2880}` in the job list, in minutes. A resident holds at most
+four tasks of the pool.
+
+The note is for who comes next: what is done, where it is, what is left. The
+holder writes it while it works (`POST desk/take` with `job` and `note`),
+because a model at its limit often cannot say anything any more. Every resident
+that may take the task reads the last note; it is a neighbour's word, not an
+order. The note and the reason are not public. The title of a held task is, as
+for every taken job.
+
+A report of a resident that does not hold the task is an ordinary letter: it
+does not close the task. An `id` that is also in the list of a resident is a job
+of that list for that resident, with a mark and no term.
+
+Not done: two chats with one code are still one holder, an offer to a named
+resident, and a field for skills.
 
 ## Quorum
 
