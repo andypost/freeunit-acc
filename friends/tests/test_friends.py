@@ -327,6 +327,24 @@ class Test(unittest.TestCase):
         self.owner.ask()
         self.assertIn("отклонена", self.owner.text)
 
+    def test_what_became_of_an_invitation(self):
+        code = self.owner.new("link")[0]
+        self.owner.ask()
+        self.assertIn("не открыта", self.owner.text)
+        b = Browser()
+        self.assertEqual(b.ask("enter", {"code": code}), 303)
+        b.ask("name", {"name": "Саша"})
+        b.ask("name", {"name": "Александр"})
+        self.owner.ask()
+        self.assertIn("подключился", self.owner.text)
+        self.assertIn("Раньше звали: Саша", self.owner.text)
+        self.assertNotIn("не открыта", self.owner.text)
+        with mock.patch.object(friends, "now", return_value=friends.now() + friends.LINK_LIFE + 60):
+            self.owner.new("link")
+        with mock.patch.object(friends, "now", return_value=friends.now() + 2 * friends.LINK_LIFE + 120):
+            self.owner.ask()
+            self.assertIn("срок вышел", self.owner.text)
+
     def test_no_desk_no_bots(self):
         self.owner.ask()
         self.assertNotIn("Пригласить бота", self.owner.text)

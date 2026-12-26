@@ -74,6 +74,9 @@ WORDS = {
         "copy": "Скопировать", "scan": "Пусть гость наведёт телефон на код и нажмёт «Войти». Код живёт 2 минуты.",
         "scan_device": "Наведите на код новое устройство или введите там эти буквы. Код живёт 2 минуты.",
         "same": "На другом экране то же число?", "yes": "Да, это мой гость", "yes_device": "Да, это я", "no": "Нет",
+        "sent": "Ваши приглашения", "joined": "подключился", "not_opened": "не открыта, ждёт до",
+        "ran_out": "срок вышел", "taken_back": "отозвана", "knocking": "ждёт вашего «да»",
+        "last": "был", "never": "ещё не заходил", "was": "раньше",
         "yours": "Кого вы пригласили", "reissue": "Новая ссылка для входа",
         "reissue_about": "Если гость потерял вход, сделайте новую ссылку и отправьте её лично. Аккаунт и письма останутся. Кто откроет ссылку, тот и войдёт в этот аккаунт и увидит его письма.",
         "back_ready": "Ссылка на тот же аккаунт готова. Она на один вход и живёт сутки. Отправьте её лично. Когда по ней войдут, прежние входы гостя погаснут. Второй раз мы её не покажем.",
@@ -107,6 +110,9 @@ WORDS = {
         "copy": "Copy", "scan": "Your guest points a phone at the code and presses \"Come in\". The code lives 2 minutes.",
         "scan_device": "Point the new device at the code, or type these letters there. The code lives 2 minutes.",
         "same": "Is the same number on the other screen?", "yes": "Yes, this is my guest", "yes_device": "Yes, this is me", "no": "No",
+        "sent": "Your invitations", "joined": "came in", "not_opened": "not opened, waits until",
+        "ran_out": "ran out", "taken_back": "taken back", "knocking": "waits for your yes",
+        "last": "seen", "never": "never came", "was": "was",
         "yours": "People you invited", "reissue": "New sign-in link",
         "reissue_about": "If your guest lost the sign-in, make a new link and send it in person. The account and its letters stay. Whoever opens the link gets into this account and sees its letters.",
         "back_ready": "A link to the same account is ready. It works once and lives one day. Send it in person. When somebody comes in by it, the earlier sign-ins of the guest end. We do not show it again.",
@@ -149,6 +155,11 @@ def database():
         state TEXT NOT NULL DEFAULT 'new', end INTEGER NOT NULL, number TEXT)""")
     if "back" not in [c["name"] for c in db.execute("PRAGMA table_info(invites)")]:
         db.execute("ALTER TABLE invites ADD COLUMN back INTEGER")
+    if "became" not in [c["name"] for c in db.execute("PRAGMA table_info(invites)")]:
+        db.execute("ALTER TABLE invites ADD COLUMN became INTEGER")    # the person that a link or QR code brought in
+    for column, kind in (("seen", "INTEGER"), ("prev", "TEXT")):       # last visit; the name before this one
+        if column not in [c["name"] for c in db.execute("PRAGMA table_info(people)")]:
+            db.execute(f"ALTER TABLE people ADD COLUMN {column} {kind}")
     db.execute("""CREATE TABLE IF NOT EXISTS sessions (
         hash TEXT PRIMARY KEY, person INTEGER, invite INTEGER, made INTEGER NOT NULL)""")
     if "seen" not in [c["name"] for c in db.execute("PRAGMA table_info(sessions)")]:
@@ -273,12 +284,14 @@ def let_in(db, invite, session):
     if invite["kind"] in ("link", "qr"):
         who = db.execute("INSERT INTO people (inviter, level, made, end) VALUES (?, 'invited', ?, ?)",
                          (invite["person"], now(), now() + ACCESS["invited"])).lastrowid
+        db.execute("UPDATE invites SET became = ? WHERE id = ?", (who, invite["id"]))
     if invite["kind"] == "return":
         who = invite["back"]
         db.execute("DELETE FROM sessions WHERE person = ?", (who,))
         db.execute("UPDATE invites SET state = 'dead' WHERE person = ? AND state IN ('new', 'waiting')", (who,))
         note(db, who, f"№{who}: вход по новой ссылке от №{invite['person']}, прежние входы погашены")
     db.execute("UPDATE sessions SET person = ? WHERE hash = ?", (who, session))
+    db.execute("UPDATE people SET seen = ? WHERE id = ?", (now(), who))
     db.execute("UPDATE invites SET state = 'used' WHERE id = ?", (invite["id"],))
     note(db, who, f"№{who} вошёл по приглашению {invite['id']} от №{invite['person']}")
 
@@ -461,7 +474,8 @@ def write(db, person, by_owner, text, level):
 def erase(db, person):
     close(db, person["id"], person)
     db.execute("DELETE FROM letters WHERE person = ?", (person["id"],))
-    db.execute("UPDATE people SET name = '' WHERE id = ?", (person["id"],))
+    db.execute("UPDATE people SET name = '', prev = NULL WHERE id = ?", (person["id"],))
+    db.execute("DELETE FROM log WHERE person = ? AND text LIKE '%сменил имя:%'", (person["id"],))
 
 
 # Pages
@@ -549,11 +563,7 @@ def invite_part(db, person, w):
         if person["level"] == "trusted":
             out += f'<p>{e(w["places"])}: {places}</p>'
         out += '<div class="row">' + button("new", w["qr"], "main", kind="qr") + button("new", w["link"], "main", kind="link") + "</div>"
-    links = db.execute("SELECT * FROM invites WHERE person = ? AND kind = 'link' AND state = 'new' AND end > ? ORDER BY id",
-                       (person["id"], now())).fetchall()
-    if links:
-        out += f'<h3>{e(w["unused"])}</h3>' + "".join(
-            f'<div class="row"><span>№{r["id"]}, → {day(r["end"])}</span>{button("revoke", w["revoke"], n=r["id"])}</div>' for r in links)
+    out += invites_part(db, person, w)
     return out + "</section>"
 
 
@@ -563,7 +573,8 @@ def guests_part(db, person, w):
                       (person["id"],)).fetchall()
     if not rows:
         return ""
-    out = "".join(f'<div class="row"><span>№{p["id"]} {e(p["name"])}</span>{button("reissue", w["reissue"], n=p["id"])}</div>'
+    out = "".join(f'<div class="row"><span>№{p["id"]} {e(p["name"])}{renamed(p, w)} <small>{visit(db, p, w)}</small></span>'
+                  f'{button("reissue", w["reissue"], n=p["id"])}</div>'
                   for p in rows)
     return f'<section><h2>{e(w["yours"])}</h2><p><small>{e(w["reissue_about"])}</small></p>{out}</section>'
 
@@ -573,6 +584,42 @@ def reissued_part(db, person, w):
     row = db.execute("SELECT max(made) AS made FROM log WHERE person = ? AND text LIKE '%вход по новой ссылке%'",
                      (person["id"],)).fetchone()
     return f'<p><small>{e(w["reissued"])} {day(row["made"])}.</small></p>' if row["made"] else ""
+
+
+def visit(db, p, w):
+    """When this person was here last, as words.  Sign-ins from before the column exist only in sessions."""
+    last = p["seen"] or db.execute("SELECT max(coalesce(seen, made)) FROM sessions WHERE person = ?", (p["id"],)).fetchone()[0]
+    return f'{w["last"]} {day(last)}' if last else w["never"]
+
+
+def renamed(p, w):
+    return f' <small>{e(w["was"])} {e(p["prev"])}</small>' if p["prev"] else ""
+
+
+def invites_part(db, person, w):
+    """What became of each link and QR code that this person made in the last 30 days."""
+    rows = db.execute("""SELECT * FROM invites WHERE person = ? AND kind IN ('link', 'qr') AND end > ?
+                         ORDER BY id DESC LIMIT 20""", (person["id"], now() - 30 * DAY)).fetchall()
+    out = ""
+    for r in rows:
+        take_back = ""
+        if r["state"] == "used":
+            guest = person_of(db, r["became"]) if r["became"] else None
+            state, tone = w["joined"], "on"
+            if guest:
+                state += f': №{guest["id"]} {e(guest["name"])}{renamed(guest, w)}, {visit(db, guest, w)}'
+        elif r["state"] == "dead":
+            state, tone = w["taken_back"], "off"
+        elif r["end"] <= now():
+            state, tone = w["ran_out"], "off"
+        elif r["state"] == "waiting":
+            state, tone = w["knocking"], ""
+        else:
+            state, tone = f'{w["not_opened"]} {day(r["end"])}', ""
+            if r["kind"] == "link":
+                take_back = button("revoke", w["revoke"], n=r["id"])
+        out += f'<li class="row"><span>№{r["id"]} <span class="{tone}">{state}</span></span>{take_back}</li>'
+    return f'<h3>{e(w["sent"])}</h3><ul class="log">{out}</ul>' if out else ""
 
 
 def device_part(w, person):
@@ -739,13 +786,12 @@ def owner_page(db, owner, notice=""):
     body += invite_part(db, owner, w) + bot_part(db, owner, rows, halted) + "<section><h2>Люди</h2>"
     people = db.execute("SELECT * FROM people WHERE level != 'owner' ORDER BY state = 'closed', id").fetchall()
     states = {"open": "", "paused": ", на паузе", "closed": ", доступ закрыт"}
-    seen = dict(db.execute("SELECT person, max(coalesce(seen, made)) FROM sessions GROUP BY person"))
     for p in people:
         name = e(p["name"] or "без имени")
         ended = ", срок вышел" if p["state"] != "closed" and p["end"] <= now() else ""
         by = "вы" if p["inviter"] == owner["id"] else f"№{p['inviter']}"
-        body += (f'<details class="person"><summary>№{p["id"]} {name} <small>{w["level_" + p["level"]]}{states[p["state"]]}{ended}</small></summary>'
-                 f'<p>Пригласил: {by}, {day(p["made"])}. Доступ до {day(p["end"])}. Был: {day(seen[p["id"]]) if p["id"] in seen else "давно или ещё нет"}.</p>{letters_of(db, p, w, True)}')
+        body += (f'<details class="person"><summary>№{p["id"]} {name} <small>{w["level_" + p["level"]]}{states[p["state"]]}{ended} · {visit(db, p, w)}</small></summary>'
+                 f'<p>Пригласил: {by}, {day(p["made"])}. Доступ до {day(p["end"])}.{(" Раньше звали: " + e(p["prev"]) + ".") if p["prev"] else ""}</p>{letters_of(db, p, w, True)}')
         if p["state"] != "closed":
             body += letter_form("Ответ", w, p["id"])
             body += person_acts(p, w)
@@ -844,6 +890,9 @@ def act(db, person, path, form, lang, session):
                    (number_of(form.get("n")), person["id"]))
     elif path == "name" and not owner:
         name = " ".join("".join(c for c in form.get("name", "") if c.isprintable()).split())[:NAME_MAX]
+        if person["name"] and name != person["name"]:
+            db.execute("UPDATE people SET prev = ? WHERE id = ?", (person["name"], person["id"]))
+            note(db, person["id"], f"№{person['id']} сменил имя: {person['name']} → {name or 'без имени'}")
         db.execute("UPDATE people SET name = ? WHERE id = ?", (name, person["id"]))
     elif path == "letter":
         to = person_of(db, number_of(form.get("n"))) if owner else person
@@ -913,6 +962,7 @@ def serve(environ, path, lang):
                 session, person = None, None
             elif now() - seen > HOUR:
                 db.execute("UPDATE sessions SET seen = ? WHERE hash = ?", (now(), session["hash"]))
+                db.execute("UPDATE people SET seen = ? WHERE id = ?", (now(), person["id"]))
         if session and not person:
             result = pending(db, path, session, lang)
         elif person is None or person["state"] == "closed" or person["end"] <= now():
