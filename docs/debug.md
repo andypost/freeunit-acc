@@ -68,6 +68,17 @@ Not installed yet. An install puts `desk/view/` behind the owner's key and runs
 `town-desk debug > debug.json` every minute from cron. The page reads it every 30
 seconds, so it can be a minute and a half behind.
 
+## Queues
+
+`queues` of `town-desk debug`: for each resident the jobs that wait for the
+owner's check and the age of the oldest report; jobs held now; free tasks of the
+pool; the median time of work and of a check; why tasks came back; how many read
+reports were accepted. Times are seconds, over the last 30 days. The median of a
+check is from the journal, so it starts with the install. How long a job waited
+before somebody took it is not there: the desk does not know when a job was
+born. The model and the price of a task are not there either. The view advises
+nothing and changes nothing.
+
 ## Not here yet
 
 Logs and transcripts of the agents. They hold much more than a step: paths,

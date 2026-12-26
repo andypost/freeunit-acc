@@ -19,6 +19,29 @@ function doing(move) {
   return [KIND[move.kind] || move.kind, move.text, move.id && "(" + move.id + ")"].filter(Boolean).join(" ");
 }
 
+const WHY = { limit: "кончился лимит", refused: "отказ", access: "нет доступа", other: "другое", silent: "молчание", none: "без причины" };
+const ENOUGH = 5; // a share of fewer read reports is chance
+const span = (s) => s === null ? "нет данных" : s < 5400 ? `${Math.round(s / 60)} мин` : s < 172800 ? `${Math.round(s / 3600)} ч` : `${Math.round(s / 86400)} дн`;
+
+function queues(q) {
+  const back = Object.entries(q.back).map(([why, n]) => `${WHY[why] || why}: ${n}`).join(", ");
+  byId("queues").replaceChildren(...[
+    `Свободные задачи пула: ${q.free}`,
+    `В работе: ${q.held.jobs}` + (q.held.jobs ? `, самая давняя взята ${span(q.held.oldest)} назад` : ""),
+    `Работа, медиана: ${span(q.work.median)} (по ${q.work.of})`,
+    `Проверка отчёта, медиана: ${span(q.checked.median)} (по ${q.checked.of})`,
+    `Возвраты за 30 дней: ${back || "нет"}`,
+  ].map((text) => el("li", text)));
+  const names = [...new Set([...q.check, ...q.share].map((r) => r.name))];
+  byId("check").replaceChildren(...names.map((name) => {
+    const c = q.check.find((r) => r.name === name), s = q.share.find((r) => r.name === name);
+    const share = !s ? "не проверено" : `${s.accepted} из ${s.read}` + (s.read < ENOUGH ? " (мало)" : "");
+    const row = el("tr");
+    row.append(el("th", name), el("td", c ? c.jobs : 0), el("td", c ? span(c.oldest) : ""), el("td", share));
+    return row;
+  }));
+}
+
 function agent(a) {
   const row = el("tr");
   const jobs = el("ul");
@@ -34,6 +57,7 @@ async function load() {
     const answer = await fetch("debug.json", { cache: "no-store" });
     if (!answer.ok) throw new Error(answer.status);
     const data = await answer.json();
+    queues(data.queues);
     byId("agents").replaceChildren(...data.agents.map(agent));
     byId("moves").replaceChildren(...data.moves.slice().reverse().map((m) => el("li", `${clock(m.at)} ${m.bot}: ${doing(m)}`)));
     const stale = Date.now() - Date.parse(data.at) > STALE;

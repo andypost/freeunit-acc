@@ -93,6 +93,33 @@ class Moves(Desk):
         self.assertNotIn("secret-note", json.dumps(self.debug()))
 
 
+class Queues(Desk):
+    def queues(self):
+        return json.loads(self.owner(desk.main, "debug"))["queues"]
+
+    def test_an_empty_desk(self):
+        q = self.queues()
+        self.assertEqual((q["check"], q["held"]["jobs"], q["work"]["median"], q["checked"]["of"]), ([], 0, None, 0))
+
+    def test_what_waits_and_what_was_read(self):
+        muse = self.resident("muse")
+        self.call(desk.HOME + "/take", muse, {"job": "m1"})
+        first, second = self.send(muse, "m1"), self.send(muse, "m2", report="Another.")
+        self.assertEqual([(c["name"], c["jobs"]) for c in self.queues()["check"]], [("muse", 2)])
+        self.settle("refuse", first)
+        self.settle("accept", second)
+        q = self.queues()
+        self.assertEqual(q["check"], [])
+        self.assertEqual(q["share"], [{"name": "muse", "accepted": 1, "read": 2}])
+        self.assertEqual((q["work"]["of"], q["checked"]["of"]), (1, 1))
+
+    def test_a_return_is_counted(self):
+        muse = self.resident("muse")
+        for back in ("", "1"):
+            self.call(desk.HOME + "/take", muse, {"job": "m1", "back": back})
+        self.assertEqual(self.queues()["back"], {"none": 1})
+
+
 class Hook(unittest.TestCase):
     def test_only_the_name_of_the_tool(self):
         event = {"hook_event_name": "PostToolUse", "tool_name": "Bash", "tool_input": {"command": "secret"}}
