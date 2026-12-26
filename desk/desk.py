@@ -55,6 +55,7 @@ import json
 import os
 import re
 import secrets
+import statistics
 import subprocess
 import sys
 import tarfile
@@ -203,6 +204,36 @@ def step(db, name, form):
     move(db, "step", name, job, kind, text)
 
 
+def median(values):
+    return int(statistics.median(values)) if values else None
+
+
+def queues(db):
+    """What piles up and where the time goes, from the letters, the takes and the journal.  Seconds; the last 30 days.
+
+    There is no time of the birth of a job, so how long it waited for a resident is not here.
+    """
+    now = int(time.time())
+    since = now - 30 * bots.DAY
+    check = [dict(r) for r in db.execute(
+        "SELECT name, count(DISTINCT task) AS jobs, count(*) AS letters, ? - min(coalesce((SELECT max(time) FROM turns WHERE letter = letters.id), "
+        "time)) AS oldest FROM letters WHERE state = 'waiting' AND kind IN ('finding', 'fact') GROUP BY name ORDER BY jobs DESC, name", (now,))]
+    held = db.execute("SELECT count(*) AS jobs, ? - min(start) AS oldest FROM takes WHERE end IS NULL", (now,)).fetchone()
+    work = [r[0] for r in db.execute("SELECT end - start FROM takes WHERE how = 'letter' AND end > ?", (since,))]
+    # From the report, or the answer to a question, to the owner's word on it.
+    checked_in = [r[0] for r in db.execute(
+        "SELECT done.time - (SELECT max(time) FROM moves WHERE letter = done.letter AND what IN ('send', 'add') AND n < done.n) "
+        "FROM moves AS done WHERE done.what IN ('ask', 'accept', 'refuse') AND done.time > ?", (since,)) if r[0] is not None]
+    back = {r["kind"] or "none": r["n"] for r in db.execute(
+        "SELECT kind, count(*) AS n FROM moves WHERE what = 'back' AND time > ? GROUP BY kind", (since,))}
+    share = [dict(r) for r in db.execute(
+        "SELECT name, sum(state IN ('accepted', 'shown')) AS accepted, count(*) AS read FROM letters "
+        "WHERE state IN ('accepted', 'shown', 'refused') AND kind IN ('finding', 'fact') AND time > ? GROUP BY name ORDER BY name", (since,))]
+    free = [i for i in pool() if holder(db, i) is None and not closed(db, i)]
+    return {"check": check, "held": dict(held), "free": len(free), "work": {"median": median(work), "of": len(work)},
+            "checked": {"median": median(checked_in), "of": len(checked_in)}, "back": back, "share": share}
+
+
 def debug_json(db):
     """Everything the owner's view shows.  Private: the lines of the steps can name what is not published."""
     agents = []
@@ -216,7 +247,8 @@ def debug_json(db):
         now = db.execute("SELECT * FROM moves WHERE name = ? AND what = 'step' ORDER BY n DESC LIMIT 1", (name,)).fetchone()
         agents.append({"name": name, "seen": bots.stamp(last["time"]) if last else None, "step": move_json(now) if now else None, "jobs": jobs})
     moves = [move_json(r) for r in db.execute("SELECT * FROM (SELECT * FROM moves ORDER BY n DESC LIMIT ?) ORDER BY n", (MOVES_SHOWN,))]
-    return json.dumps({"format": "fu-debug/1", "at": bots.stamp(int(time.time())), "agents": agents, "moves": moves}, ensure_ascii=False)
+    return json.dumps({"format": "fu-debug/1", "at": bots.stamp(int(time.time())), "agents": agents, "queues": queues(db),
+                       "moves": moves}, ensure_ascii=False)
 
 
 def by_code(db, code):
