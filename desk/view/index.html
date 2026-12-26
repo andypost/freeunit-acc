@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Кто что делает</title>
+<link rel="stylesheet" href="view.css">
+<script src="view.js" defer></script>
+</head>
+<body>
+<h1>Кто что делает</h1>
+<p id="state" role="status">Загружаю…</p>
+<h2>Агенты</h2>
+<p>«Последний шаг» это то, что агент прислал в последний раз. Делает ли он это сейчас, видно только по времени.</p>
+<div class="scroll"><table>
+<thead><tr><th>Агент</th><th>Последний шаг</th><th>Задания</th><th>Последний ход на столе</th></tr></thead>
+<tbody id="agents"></tbody>
+</table></div>
+<h2>Лента</h2>
+<ol id="moves" reversed></ol>
+</body>
+</html>
