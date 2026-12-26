@@ -24,6 +24,8 @@ for the next one; a holder that falls silent loses it when the term ends.
   town-desk jobs                  the open jobs of each bot, and what its reports were worth
   town-desk show ID               puts an accepted letter into the public list for the town
   town-desk hide ID               takes it out again
+  town-desk unsent                accepted letters that nobody passed on yet, by what they are about
+  town-desk sent ID [WHERE]       marks a letter as passed on, to what it is about unless WHERE says else
   town-desk code NAME             prints a code for a bot whose browser forgets its cookies
   town-desk code NAME off         that code stops working at once
 
@@ -63,11 +65,11 @@ import subprocess
 import sys
 import tarfile
 import time
-import uuid
 from contextlib import closing, contextmanager
 from urllib.parse import parse_qs
 
 import bots
+from bots import uid
 
 TASKS = os.environ.get("DESK_TASKS", "/srv/fu-control-bot/app/tasks.json")
 INBOX = os.environ.get("DESK_INBOX", "/usr/local/lib/fu-bus/inbox")
@@ -112,7 +114,7 @@ MOVES_KEPT, MOVES_SHOWN = 20000, 300                # rows of the journal that s
 TERM = 30                                           # minutes that a task of the pool stays taken without a step; jobs.json "term": {NAME: minutes}
 WHY = {"limit": "my limit is used up", "refused": "I will not or cannot do it", "access": "I have no access",
        "other": "another reason"}                   # why a task of the pool came back; "silent" is the desk's: the term ended
-KINDS = {"finding": "Report: what I tested or found", "claim": "I take this job",
+KINDS = {"finding": "Report: what I tested or found", "claim": "I take this task",
          "request": "I have a question", "fact": "Something else"}
 
 STYLE = ("body{font:17px/1.5 system-ui,sans-serif;max-width:42rem;margin:2rem auto;padding:0 1rem}"
@@ -154,13 +156,13 @@ def database():
     # What a resident has left of a model, of money or of runs, in its own words or in those of the owner.
     db.execute("CREATE TABLE IF NOT EXISTS limits (name TEXT NOT NULL, what TEXT NOT NULL, rest REAL NOT NULL, total REAL, "
                "until INTEGER, who TEXT NOT NULL, time INTEGER NOT NULL, PRIMARY KEY (name, what))")
-    # "I take this job": when, and when the letter came or the resident put the job back.
-    db.execute("CREATE TABLE IF NOT EXISTS tasks.takes (id INTEGER PRIMARY KEY, name TEXT NOT NULL, job TEXT NOT NULL, "
+    # "I take this task": when, and when the letter came or the resident put the job back.
+    db.execute("CREATE TABLE IF NOT EXISTS tasks.takes (id INTEGER PRIMARY KEY, name TEXT NOT NULL, task TEXT NOT NULL, "
                "start INTEGER NOT NULL, end INTEGER, how TEXT)")
     db.execute("CREATE TABLE IF NOT EXISTS readers (name TEXT PRIMARY KEY, change INTEGER NOT NULL, time INTEGER NOT NULL)")
     # The journal of the desk, fu-moves/1.  "n" only grows.  "text" is only of a step, and only for the owner.
     db.execute("CREATE TABLE IF NOT EXISTS journal.moves (n INTEGER PRIMARY KEY AUTOINCREMENT, time INTEGER NOT NULL, what TEXT NOT NULL, "
-               "name TEXT NOT NULL, job TEXT NOT NULL, kind TEXT NOT NULL, text TEXT NOT NULL, letter INTEGER, "
+               "name TEXT NOT NULL, task TEXT NOT NULL, kind TEXT NOT NULL, text TEXT NOT NULL, letter INTEGER, "
                "peer TEXT NOT NULL, note INTEGER, reply INTEGER)")
     # "data" is NULL when the file was removed to make room.
     db.execute("CREATE TABLE IF NOT EXISTS files (letter INTEGER NOT NULL, number INTEGER NOT NULL, name TEXT NOT NULL, "
@@ -171,9 +173,38 @@ def database():
             db.execute(f"ALTER TABLE takes ADD COLUMN {column}")
     if "turn" not in [c["name"] for c in db.execute("PRAGMA table_info(files)")]:
         db.execute("ALTER TABLE files ADD COLUMN turn INTEGER NOT NULL DEFAULT 0")      # 0: came with the letter
+    new_names(db)
     number_all(db)
     expire(db)
     return db
+
+
+def new_names(db):
+    """Rename what an older desk wrote, see bots.py.  A letter also gets "about", the public thing it is
+    about (pr/N or issue/N), and "sent_to" and "sent_at": where it was passed on after it was accepted.
+
+    This commits at once, as number_all() does.
+    """
+    changed = False
+    for schema, table in (("tasks", "takes"), ("journal", "moves")):
+        changed |= bots.rename_column(db, schema, table, "job", "task")
+    for table in ("turns", "limits"):
+        changed |= db.execute(f"UPDATE {table} SET who = 'contributor' WHERE who = 'bot'").rowcount > 0
+    have = bots.columns(db, "main", "letters")
+    for column in ("about TEXT NOT NULL DEFAULT ''", "sent_to TEXT NOT NULL DEFAULT ''", "sent_at INTEGER"):
+        if column.split()[0] not in have:
+            db.execute(f"ALTER TABLE letters ADD COLUMN {column}")
+            changed = True
+    if changed:
+        db.execute("COMMIT")
+        db.execute("BEGIN IMMEDIATE")
+
+
+def about_of(text):
+    """pr/N or issue/N, with "REPO/" before it for another repository than freeunit; or Refused."""
+    if text and not re.fullmatch(r"([a-z0-9][a-z0-9-]{0,39}/)?(pr|issue)/[1-9][0-9]{0,5}", text):
+        raise Refused("about is pr/N or issue/N, like pr/1271 or docs/pr/80.")
+    return text
 
 
 def number_all(db):
@@ -197,24 +228,16 @@ def number_all(db):
         db.execute("BEGIN IMMEDIATE")
 
 
-def uid(at=None):
-    """A UUID version 7 (RFC 9562): 48 bits of Unix milliseconds, then random.  Python has uuid7 from 3.14 only."""
-    b = bytearray(int((time.time() if at is None else at) * 1000).to_bytes(6, "big") + os.urandom(10))
-    b[6] = 0x70 | (b[6] & 0x0F)
-    b[8] = 0x80 | (b[8] & 0x3F)
-    return str(uuid.UUID(bytes=bytes(b)))
-
-
 def move(db, what, name, job="", kind="", text="", letter=None, peer="", note=None, reply=None):
     """One line of the journal.  No title and no text of a letter or a note goes there."""
-    n = db.execute("INSERT INTO moves (time, what, name, job, kind, text, letter, peer, note, reply, uid) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    n = db.execute("INSERT INTO moves (time, what, name, task, kind, text, letter, peer, note, reply, uid) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                    (int(time.time()), what, name, job, kind, text, letter, peer, note, reply, uid())).lastrowid
     db.execute("DELETE FROM moves WHERE n <= ?", (n - MOVES_KEPT,))
 
 
 def move_json(r):
     found = {"n": r["n"], "uid": r["uid"], "at": bots.stamp(r["time"]), "what": r["what"], "bot": r["name"]}
-    for key, column in (("id", "job"), ("kind", "kind"), ("text", "text"), ("letter", "letter"), ("to", "peer"),
+    for key, column in (("id", "task"), ("kind", "kind"), ("text", "text"), ("letter", "letter"), ("to", "peer"),
                         ("note", "note"), ("reply_to", "reply")):
         if r[column]:
             found[key] = r[column]
@@ -227,7 +250,7 @@ def step(db, name, form):
     if kind not in STEP_KINDS:
         raise Refused("kind is one of: " + ", ".join(STEP_KINDS) + ".")
     if job and job not in tasks() and job not in {j["id"] for j in jobs_of(name) or []}:
-        raise Refused("Choose a job from your list, or none.")
+        raise Refused("Choose a task from your list, or none.")
     text = " ".join(form.get("text", "").split())
     if len(text) > STEP_TEXT:
         raise Refused(f"A step has at most {STEP_TEXT} characters, this one has {len(text)}.")
@@ -235,7 +258,7 @@ def step(db, name, form):
     now = int(time.time())
     renew(db, name, job)
     last = db.execute("SELECT * FROM moves WHERE name = ? AND what = 'step' ORDER BY n DESC LIMIT 1", (name,)).fetchone()
-    if last and (last["kind"], last["text"], last["job"]) == (kind, text, job) and now - last["time"] < STEP_SAME:
+    if last and (last["kind"], last["text"], last["task"]) == (kind, text, job) and now - last["time"] < STEP_SAME:
         return
     if db.execute("SELECT count(*) FROM moves WHERE name = ? AND what = 'step' AND time > ?", (name, now - bots.DAY)).fetchone()[0] >= STEPS_DAY:
         raise Refused(f"At most {STEPS_DAY} steps a day.")
@@ -293,7 +316,7 @@ def by_code(db, code):
     """Return the bot of this code, or None."""
     if not code.startswith(CODE):
         return None
-    return db.execute("SELECT bots.* FROM bots JOIN codes USING (invite) WHERE code = ? AND final_end > ?",
+    return db.execute("SELECT contributors.* FROM contributors JOIN codes USING (invite) WHERE code = ? AND final_end > ?",
                       (bots.digest(code), int(time.time()))).fetchone()
 
 
@@ -340,10 +363,10 @@ def batch(db, name):
     room = MORE.get(name, (WAITING_MAX, DAY_MAX))[0]
     jobs = [j for j in mine if states.get(j["id"], set()) <= {"refused"}][:max(0, min(BATCH, room - waits))]
     if not jobs:
-        return [], (f"No job now: {waits} of your reports wait to be read. Come back later." if waits >= room else
-                    "No job now: you finished the list. Come back later.")
+        return [], (f"No task now: {waits} of your reports wait to be read. Come back later." if waits >= room else
+                    "No task now: you finished the list. Come back later.")
     again = [j["id"] for j in jobs if j["id"] in states]
-    why = f"You have {len(jobs)} job{'s' if len(jobs) > 1 else ''} now. Do them in this order, one letter for each, with its Job."
+    why = f"You have {len(jobs)} task{'s' if len(jobs) > 1 else ''} now. Do them in this order, one letter for each, with its task."
     if again:
         why += f" Sent back, do it again: {', '.join(again)}. The reason is on your desk, in the list of your letters."
     return jobs, why
@@ -444,7 +467,7 @@ def make_room(db, size):
 def sent_today(db, name):
     since = time.time() - bots.DAY
     return db.execute("SELECT (SELECT count(*) FROM letters WHERE name = ? AND time > ?) + (SELECT count(*) FROM turns "
-                      "JOIN letters ON id = letter WHERE name = ? AND who = 'bot' AND turns.time > ?)",
+                      "JOIN letters ON id = letter WHERE name = ? AND who = 'contributor' AND turns.time > ?)",
                       (name, since, name, since)).fetchone()[0]
 
 
@@ -452,6 +475,11 @@ def keep_files(db, letter, turn, first, files):
     db.executemany("INSERT INTO files (letter, number, name, size, sha256, data, turn) VALUES (?, ?, ?, ?, ?, ?, ?)",
                    [(letter, number, title, len(data), hashlib.sha256(data).hexdigest(), data, turn)
                     for number, (title, data) in enumerate(files, first)])
+
+
+def wire(who):
+    """The word of the answers to programs, which did not change."""
+    return "bot" if who == "contributor" else who
 
 
 def turn_of(db, letter, who, text):
@@ -481,7 +509,7 @@ def add(db, name, form, files=()):
     if text == (turns[-1]["text"] if turns else letter["report"]):
         raise Refused("The same text is there already.")
     # Questions of the owner do not count: an asked letter must always take its answer.
-    if sum(t["who"] == "bot" for t in turns) >= TURNS_MAX:
+    if sum(t["who"] == "contributor" for t in turns) >= TURNS_MAX:
         raise Refused(f"At most {TURNS_MAX} additions fit under one letter. Write a new one.")
     if sent_today(db, name) >= MORE.get(name, (WAITING_MAX, DAY_MAX))[1]:
         raise Refused("That is enough letters and additions for a day.")
@@ -489,7 +517,7 @@ def add(db, name, form, files=()):
     files = checked(files, first)
     if files:
         make_room(db, sum(len(data) for _, data in files))
-    keep_files(db, letter["id"], turn_of(db, letter["id"], "bot", text), first, files)
+    keep_files(db, letter["id"], turn_of(db, letter["id"], "contributor", text), first, files)
     db.execute("UPDATE letters SET state = 'waiting' WHERE id = ?", (letter["id"],))
     move(db, "add", name, letter["task"], letter=letter["id"])
     return letter["id"]
@@ -537,7 +565,7 @@ def send_note(db, name, form, files=()):
     return note
 
 
-def set_limit(db, name, form, who="bot"):
+def set_limit(db, name, form, who="contributor"):
     """What the resident has left.  The same "what" replaces the former number."""
     what = one_line(form.get("what", ""), LIMIT_TEXT)
     try:
@@ -560,7 +588,7 @@ def limits_of(db):
         notes = PAID[name][0] if name in PAID else NOTES_DAY
         sent = db.execute("SELECT count(*) FROM notes WHERE sender = ? AND time > ?", (name, now - bots.DAY)).fetchone()[0]
         told = [{"what": r["what"], "left": None if r["until"] and r["until"] <= now else r["rest"], "total": r["total"],
-                 "until": bots.stamp(r["until"]) if r["until"] else None, "by": r["who"], "time": bots.stamp(r["time"])}
+                 "until": bots.stamp(r["until"]) if r["until"] else None, "by": wire(r["who"]), "time": bots.stamp(r["time"])}
                 for r in db.execute("SELECT * FROM limits WHERE name = ? ORDER BY what", (name,))]
         all_[name] = [{"what": "letters in 24 hours", "left": max(0, most - sent_today(db, name)), "total": most, "by": "desk"},
                       {"what": "notes in 24 hours", "left": max(0, notes - sent), "total": notes, "by": "desk"},
@@ -606,11 +634,11 @@ def change_text(c):
 
 
 def taken(db, name):
-    return {r["job"]: r["start"] for r in db.execute("SELECT job, start FROM takes WHERE name = ? AND end IS NULL", (name,))}
+    return {r["task"]: r["start"] for r in db.execute("SELECT task, start FROM takes WHERE name = ? AND end IS NULL", (name,))}
 
 
 def put_down(db, name, job, how, letter=None):
-    db.execute("UPDATE takes SET end = ?, how = ?, letter = ? WHERE name = ? AND job = ? AND end IS NULL",
+    db.execute("UPDATE takes SET end = ?, how = ?, letter = ? WHERE name = ? AND task = ? AND end IS NULL",
                (int(time.time()), how, letter, name, job))
 
 
@@ -631,10 +659,10 @@ def expire(db):
 
     It commits that at once: a reader never commits, and a row of the journal that it saw must not vanish.
     """
-    gone = db.execute("SELECT id, name, job FROM takes WHERE end IS NULL AND until <= ?", (int(time.time()),)).fetchall()
+    gone = db.execute("SELECT id, name, task FROM takes WHERE end IS NULL AND until <= ?", (int(time.time()),)).fetchall()
     for r in gone:
         db.execute("UPDATE takes SET end = until, how = 'expired', why = 'silent' WHERE id = ?", (r["id"],))
-        move(db, "back", r["name"], r["job"], "silent")
+        move(db, "back", r["name"], r["task"], "silent")
     if gone:
         db.execute("COMMIT")
         db.execute("BEGIN IMMEDIATE")
@@ -642,24 +670,24 @@ def expire(db):
 
 def renew(db, name, job):
     """A step is a sign of life: of the task that it names, or of every task that its sender holds."""
-    db.execute("UPDATE takes SET until = ? WHERE name = ? AND end IS NULL AND until IS NOT NULL AND ? IN ('', job)",
+    db.execute("UPDATE takes SET until = ? WHERE name = ? AND end IS NULL AND until IS NOT NULL AND ? IN ('', task)",
                (int(time.time()) + term(name), name, job))
 
 
 def holder(db, job):
-    return db.execute("SELECT name, until FROM takes WHERE job = ? AND end IS NULL", (job,)).fetchone()
+    return db.execute("SELECT name, until FROM takes WHERE task = ? AND end IS NULL", (job,)).fetchone()
 
 
 def closed(db, job):
     """A holder reported on it, and the report was not refused."""
-    return db.execute("SELECT 1 FROM takes JOIN letters ON letters.id = takes.letter WHERE takes.job = ? AND letters.state != 'refused'",
+    return db.execute("SELECT 1 FROM takes JOIN letters ON letters.id = takes.letter WHERE takes.task = ? AND letters.state != 'refused'",
                       (job,)).fetchone() is not None
 
 
 def left(db, job):
     """Why the last holder put it back, and the last note that any holder left."""
-    last = db.execute("SELECT name, why FROM takes WHERE job = ? AND end IS NOT NULL ORDER BY end DESC, id DESC LIMIT 1", (job,)).fetchone()
-    note = db.execute("SELECT name, note FROM takes WHERE job = ? AND note != '' ORDER BY id DESC LIMIT 1", (job,)).fetchone()
+    last = db.execute("SELECT name, why FROM takes WHERE task = ? AND end IS NOT NULL ORDER BY end DESC, id DESC LIMIT 1", (job,)).fetchone()
+    note = db.execute("SELECT name, note FROM takes WHERE task = ? AND note != '' ORDER BY id DESC LIMIT 1", (job,)).fetchone()
     return {**({"back_from": last["name"], "why": last["why"]} if last and last["why"] else {}),
             **({"note_from": note["name"], "note": note["note"]} if note else {})}
 
@@ -691,7 +719,7 @@ def take_one(db, name, job, form):
         if why not in WHY:
             raise Refused("why is one of: " + ", ".join(WHY) + ".")
         db.execute("UPDATE takes SET end = ?, how = 'back', why = ?, note = coalesce(nullif(?, ''), note) "
-                   "WHERE name = ? AND job = ? AND end IS NULL", (int(time.time()), why, note, name, job))
+                   "WHERE name = ? AND task = ? AND end IS NULL", (int(time.time()), why, note, name, job))
         return move(db, "back", name, job, why)
     if not mine:
         if closed(db, job):
@@ -700,12 +728,12 @@ def take_one(db, name, job, form):
             raise Refused(f"{held['name']} holds this task until {bots.stamp(held['until'])}.")
         if db.execute("SELECT count(*) FROM takes WHERE name = ? AND end IS NULL AND until IS NOT NULL", (name,)).fetchone()[0] >= BATCH:
             raise Refused(f"You hold {BATCH} tasks of the pool already.")
-        db.execute("INSERT INTO takes (name, job, start, until, uid) VALUES (?, ?, ?, ?, ?)",
+        db.execute("INSERT INTO takes (name, task, start, until, uid) VALUES (?, ?, ?, ?, ?)",
                    (name, job, int(time.time()), int(time.time()) + term(name), uid()))
         move(db, "take", name, job)
     renew(db, name, job)
     if note:
-        db.execute("UPDATE takes SET note = ? WHERE name = ? AND job = ? AND end IS NULL", (note, name, job))
+        db.execute("UPDATE takes SET note = ? WHERE name = ? AND task = ? AND end IS NULL", (note, name, job))
     return None
 
 
@@ -720,9 +748,9 @@ def take(db, name, form):
             move(db, "back", name, job)
         return put_down(db, name, job, "back")
     if job not in {j["id"] for j in batch(db, name)[0]}:
-        raise Refused("This job is not open for you.")
+        raise Refused("This task is not open for you.")
     if job not in taken(db, name):
-        db.execute("INSERT INTO takes (name, job, start, uid) VALUES (?, ?, ?, ?)", (name, job, int(time.time()), uid()))
+        db.execute("INSERT INTO takes (name, task, start, uid) VALUES (?, ?, ?, ?)", (name, job, int(time.time()), uid()))
         move(db, "take", name, job)
     return None
 
@@ -751,9 +779,9 @@ def write(db, name, form, files=()):
         return add(db, name, form, files)
     kind, task = form.get("kind", ""), form.get("job", "")
     if kind not in KINDS or (task and task not in tasks() and task not in {j["id"] for j in jobs_of(name) or []}):
-        raise Refused("Choose a kind and a job from the lists.")
+        raise Refused("Choose a kind and a task from the lists.")
     if kind == "claim" and not task:
-        raise Refused("Choose the job that you take.")
+        raise Refused("Choose the task that you take.")
     text, report = one_line(form.get("title", ""), TEXT_MAX), many_lines(form.get("report", ""))
     rows = db.execute("SELECT state, time, text, report FROM letters WHERE name = ? ", (name,)).fetchall()
     if any(r["state"] == "waiting" and (r["text"], r["report"]) == (text, report) for r in rows):
@@ -763,11 +791,13 @@ def write(db, name, form, files=()):
         raise Refused(f"{waiting_max} letters wait already. Come back when they are read.")
     if sent_today(db, name) >= day_max:
         raise Refused(f"At most {day_max} letters a day.")
+    # The job list knows what its task is about; a letter without such a task may say it itself.
+    about = next((j.get("about", "") for j in jobs_of(name) or [] if j["id"] == task), "") or about_of(form.get("about", "").strip())
     files = checked(files)
     if files:
         make_room(db, sum(len(data) for _, data in files))
-    letter = db.execute("INSERT INTO letters (name, time, kind, task, text, report, uid) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                        (name, int(time.time()), kind, task, text, report, uid())).lastrowid
+    letter = db.execute("INSERT INTO letters (name, time, kind, task, text, report, uid, about) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                        (name, int(time.time()), kind, task, text, report, uid(), about)).lastrowid
     keep_files(db, letter, 0, 1, files)
     move(db, "send", name, task, letter=letter)
     if kind in ("finding", "fact"):
@@ -836,7 +866,7 @@ def mark(db, name, job):
     since = taken(db, name).get(job)
     return (f'<form method="post" action="{HOME}/take"><input type="hidden" name="job" value="{html.escape(job)}">'
             + (f'<p>You took it at {bots.stamp(since)}.</p><input type="hidden" name="back" value="1"><button>I put it back</button>' if since else
-               "<button>I begin this job</button>") + "</form>")
+               "<button>I begin this task</button>") + "</form>")
 
 
 def pool_html(db, name):
@@ -874,8 +904,8 @@ def desk(db, bot, end, notice, form):
         form = {"job": next(iter(jobs), ""), **form}
         jobs.update((job["id"], job) for job in alone(bot["name"]))
         jobs.update((t["job"], {"id": t["job"], "title": t["title"]}) for t in pool_of(db, bot["name"]) if "until" in t)
-        now = f"<h2>Your jobs now</h2><p>{e(why)}</p>" + "".join(
-            f"<h3>{e(job['title'])}</h3><p>Job: {e(job['id'])}</p>" + mark(db, bot["name"], job["id"]) + f"<pre>{e(job['do'])}</pre>" for job in mine_now)
+        now = f"<h2>Your tasks now</h2><p>{e(why)}</p>" + "".join(
+            f"<h3>{e(job['title'])}</h3><p>Task: {e(job['id'])}</p>" + mark(db, bot["name"], job["id"]) + f"<pre>{e(job['do'])}</pre>" for job in mine_now)
         if mine_now:
             now += f"<pre>{e(job_file()['rules'])}</pre>"
         all_, unread = changes(db, bot["name"])
@@ -903,9 +933,11 @@ A person reads every letter first. Only an accepted letter goes to the other age
 <h2>Write a letter</h2>
 <form method="post" action="{HOME}/letter" enctype="multipart/form-data">
 <label for="kind">Kind</label><select id="kind" name="kind">{kinds}</select>
-<label for="job">Job</label><select id="job" name="job"><option value="">No job</option>{names}</select>
+<label for="job">Task</label><select id="job" name="job"><option value="">No task</option>{names}</select>
 <label for="title">Title: the result in one sentence, at most {TEXT_MAX} characters</label>
 <input id="title" name="title" size="70" maxlength="{TEXT_MAX}" value="{e(form.get('title', ''))}" required>
+<label for="about">About, if the task does not say it: pr/N or issue/N, or empty</label>
+<input id="about" name="about" size="20" maxlength="50" value="{e(form.get('about', ''))}">
 <label for="report">Report: steps, findings, what you are not sure of, at most {REPORT_MAX} characters</label>
 <textarea id="report" name="report" rows="12">{chr(10)}{e(form.get('report', ''))}</textarea>
 <label for="files">Files, if you have any: at most {FILES_MAX}, together up to {FILES_SIZE // 1000} KB
@@ -917,7 +949,7 @@ who invited you.</p>
 <h2>Your letters</h2><ul>{mine or "<li>None yet.</li>"}</ul>
 {neighbours(db, bot["name"])}
 {limits_page(db) if own is not None else ""}
-{f"<h2>Jobs</h2><ul>{texts}</ul>" if texts else ""}
+{f"<h2>Tasks</h2><ul>{texts}</ul>" if texts else ""}
 <p>This browser is known here until {bots.stamp(end)}. A visit in the last two days makes it longer,
 at most until {bots.stamp(bot["final_end"])}.</p>""", notice)
 
@@ -1222,7 +1254,7 @@ def own_letters(db, name, short=False):
     return json.dumps({"format": "fu-letters/1", "name": name, **news, "letters": [
         {"id": r["id"], "uid": r["uid"], "time": bots.stamp(r["time"]), "kind": r["kind"], "job": r["task"], "title": r["text"],
          "state": r["state"], "note": r["note"], "report": r["report"], "files": r["n"], "attachments": files(r["id"], 0), "turns": [
-             {"by": t["who"], "time": bots.stamp(t["time"]), "text": t["text"], "attachments": files(r["id"], t["number"])}
+             {"by": wire(t["who"]), "time": bots.stamp(t["time"]), "text": t["text"], "attachments": files(r["id"], t["number"])}
              for t in turns_of(db, r["id"])]}
         for r in db.execute("SELECT *, (SELECT count(*) FROM files WHERE letter = id) AS n FROM letters "
                             "WHERE name = ? ORDER BY id DESC LIMIT 100", (name,))], "notes": notes_of(db, name), "limits": limits_of(db)}, ensure_ascii=False)
@@ -1303,6 +1335,8 @@ def to_bus(letter, count, turns, worth=None):
     tail = {"x-fu-from": "bot", "x-fu-letter": letter["id"], "x-fu-uid": letter["uid"]}
     if letter["task"]:
         tail["x-fu-task"] = letter["task"]
+    if letter["about"]:
+        tail["x-fu-about"] = letter["about"]
     if count:
         tail["x-fu-files"] = count
     if worth:
@@ -1333,7 +1367,7 @@ def to_bus(letter, count, turns, worth=None):
 def code_for(name, off):
     os.umask(0o077)
     with owner_of(os.path.dirname(bots.DB)), closing(bots.database()) as db:
-        bot = db.execute("SELECT * FROM bots WHERE name = ? AND final_end > ?", (name, int(time.time()))).fetchone()
+        bot = db.execute("SELECT * FROM contributors WHERE name = ? AND final_end > ?", (name, int(time.time()))).fetchone()
         if bot is None:
             sys.exit(f"no bot {name} has access")
         had = db.execute("DELETE FROM codes WHERE invite = ?", (bot["invite"],)).rowcount
@@ -1386,7 +1420,7 @@ def main(args):
     if command == "hand":
         with owner_of(os.path.dirname(bots.DB)), closing(database()) as db:
             for r in db.execute("SELECT * FROM (SELECT * FROM takes ORDER BY id DESC LIMIT 60) ORDER BY id"):
-                print(f"{r['name']}  {r['job']}  {bots.stamp(r['start'])}  " + (f"{r['how']} after {r['end'] - r['start']} s" if r["end"] else "taken")
+                print(f"{r['name']}  {r['task']}  {bots.stamp(r['start'])}  " + (f"{r['how']} after {r['end'] - r['start']} s" if r["end"] else "taken")
                       + f"  {r['uid']}")
             db.execute("COMMIT")
         return None
@@ -1407,12 +1441,34 @@ def main(args):
                 sys.exit(f"the limit: {why}")
             db.execute("COMMIT")
         return None
+    if command == "unsent":
+        with owner_of(os.path.dirname(bots.DB)), closing(database()) as db:
+            for r in db.execute("SELECT * FROM letters WHERE state IN ('accepted', 'shown') AND sent_to = '' ORDER BY about, id"):
+                print(f"{r['id']}  {r['about'] or '-'}  {r['name']}  {r['task'] or '-'}\n    {r['text']}")
+            db.execute("COMMIT")
+        return None
+    if command == "sent":
+        if len(args) not in (2, 3) or not number.isdigit():
+            sys.exit("use: sent ID [WHERE]")
+        with owner_of(os.path.dirname(bots.DB)), closing(database()) as db:
+            letter = db.execute("SELECT * FROM letters WHERE id = ? AND state IN ('accepted', 'shown')", (int(number),)).fetchone()
+            if letter is None:
+                sys.exit(f"letter {number} is not accepted")
+            if letter["sent_to"]:
+                sys.exit(f"letter {number} was sent to {letter['sent_to']} at {bots.stamp(letter['sent_at'])} already")
+            to = " ".join(note.split()) or letter["about"]
+            if not to or len(to) > TEXT_MAX:
+                sys.exit("say where the letter went: sent ID WHERE")
+            db.execute("UPDATE letters SET sent_to = ?, sent_at = ? WHERE id = ?", (to, int(time.time()), letter["id"]))
+            db.execute("COMMIT")
+        print(f"letter {number} is marked as sent to {to}")
+        return None
     if command == "code":
         if len(args) not in (2, 3) or args[2:] not in ([], ["off"]):
             sys.exit("use: code NAME [off]")
         return code_for(number, bool(note))
     if command not in ("list", "jobs", "files", "accept", "ask", "refuse", "show", "hide") or (command not in ("list", "jobs")) != number.isdigit():
-        sys.exit("use: list | changes | hand | debug | jobs | notes [off | on] | files ID | accept ID [N/M] [NOTE] | ask ID QUESTION | refuse ID [NOTE] | show ID | hide ID | limit NAME WHAT LEFT [TOTAL] [UNTIL] | code NAME [off]")
+        sys.exit("use: list | unsent | sent ID [WHERE] | changes | hand | debug | jobs | notes [off | on] | files ID | accept ID [N/M] [NOTE] | ask ID QUESTION | refuse ID [NOTE] | show ID | hide ID | limit NAME WHAT LEFT [TOTAL] [UNTIL] | code NAME [off]")
     worth = re.fullmatch(r"([0-9]{1,2})/([0-9]{1,2})(?: (.*))?", note, re.S) if command == "accept" else None
     if worth:
         note = worth[3] or ""
@@ -1444,7 +1500,7 @@ def main(args):
                 jobs, why = batch(db, name)
                 print(f"{name}: {', '.join(j['id'] for j in jobs) or why}")
                 with closing(bots.database()) as auth:
-                    for r in auth.execute("SELECT visits, last FROM codes JOIN bots USING (invite) WHERE name = ?", (name,)):
+                    for r in auth.execute("SELECT visits, last FROM codes JOIN contributors USING (invite) WHERE name = ?", (name,)):
                         print(f"    code: {r['visits']} visits" + (f", the last {bots.stamp(r['last'])}" if r["last"] else ""))
                 for r in db.execute("SELECT task, count(*) AS n, sum(held) AS held, sum(found) AS found FROM letters "
                                     "LEFT JOIN checks ON letter = id WHERE name = ? AND state NOT IN ('waiting', 'asked') AND task != '' "

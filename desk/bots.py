@@ -7,7 +7,9 @@ a WSGI application at /control/bot/ and the owner runs it on the server:
 
   control-bot invite NAME [TIME]   new name; prints its invitation
   control-bot list                 names, state, last day, warnings
-  control-bot remove NAME          its invitation and its keys stop working
+  control-bot kind NAME KIND       agent (the default) or person
+  control-bot remove NAME          its invitation and its keys stop working; the name stays taken
+  control-bot return NAME [TIME]   a new invitation for a removed contributor, the same id and history
   control-bot unsplit              before going back to an older desk: all tables into
                                    one file again; stop the service first
 
@@ -17,6 +19,9 @@ application; root changes to that user.
 
 The tables grow in their own ways, so they are in files beside each other, see
 FILES.  An older desk had one file; the first request or command moves them out.
+
+Who may enter is a contributor, a person or an agent.  It has a lasting id (uid), and its
+name is never given to another one: letters and notes are kept under the name.
 """
 
 import hashlib
@@ -27,12 +32,14 @@ import secrets
 import sqlite3
 import sys
 import time
+import uuid
 from contextlib import closing
 
 DB = os.environ.get("CONTROL_BOT_DB", "/var/lib/control-bot/bots.db")      # letters and what goes with them
 # What is not in DB: NAME.db beside it, and its tables.  auth.db is who may enter; no
 # transaction spans it and another file.  desk.py attaches the other three to DB.
 FILES = {"auth": ("bots", "codes"), "tasks": ("takes",), "journal": ("moves",), "notes": ("notes", "stops")}
+KINDS_OF_CONTRIBUTOR = ("agent", "person")
 STATE = os.environ.get("CONTROL_BOT_STATE", "/srv/freeunit-control/control/state.json")
 HOUR, DAY = 3600, 86400
 INVITE_LIFE = DAY
@@ -73,6 +80,26 @@ def connect(path):
     return db
 
 
+def uid(at=None):
+    """A UUID version 7 (RFC 9562): 48 bits of Unix milliseconds, then random.  Python has uuid7 from 3.14 only."""
+    b = bytearray(int((time.time() if at is None else at) * 1000).to_bytes(6, "big") + os.urandom(10))
+    b[6] = 0x70 | (b[6] & 0x0F)
+    b[8] = 0x80 | (b[8] & 0x3F)
+    return str(uuid.UUID(bytes=bytes(b)))
+
+
+def columns(db, schema, table):
+    return [c["name"] for c in db.execute(f"PRAGMA {schema}.table_info({table})")]
+
+
+def rename_column(db, schema, table, old, new):
+    """Return True if the column had the old name."""
+    if old not in columns(db, schema, table):
+        return False
+    db.execute(f"ALTER TABLE {schema}.{table} RENAME COLUMN {old} TO {new}")
+    return True
+
+
 def table_sql(db, schema, table):
     found = db.execute(f"SELECT sql FROM {schema}.sqlite_master WHERE type = 'table' AND name = ?", (table,)).fetchone()
     return found["sql"] if found else None
@@ -97,7 +124,8 @@ def set_aside(db, table):
 
 def carry(db, source, target, table):
     sql = table_sql(db, source, table)
-    db.execute(sql.replace(f"CREATE TABLE {table}", f"CREATE TABLE {target}.{table}", 1))
+    # A table that was renamed has its name in quotes.
+    db.execute(re.sub(f'CREATE TABLE "?{table}"?', f"CREATE TABLE {target}.{table}", sql, count=1))
     db.execute(f"INSERT INTO {target}.{table} SELECT * FROM {source}.{table}")
     db.execute(f"DROP TABLE {source}.{table}")
 
@@ -115,6 +143,8 @@ def transfer(back=False):
             db.execute(f"ATTACH DATABASE ? AS {name}", (file_of(name),))
             db.execute(f"PRAGMA {name}.journal_mode = DELETE")
         db.execute("BEGIN EXCLUSIVE")
+        if back:
+            old_names(db)
         for name, tables in FILES.items():
             for table in tables:
                 if back:
@@ -130,6 +160,19 @@ def transfer(back=False):
         db.execute("COMMIT")
 
 
+def old_names(db):
+    """Give tables, columns and values the names that an older desk reads.  All files are attached."""
+    if table_sql(db, "auth", "contributors"):
+        db.execute("DROP TABLE IF EXISTS auth.bots")
+        db.execute("ALTER TABLE auth.contributors RENAME TO bots")
+    for schema, table in (("tasks", "takes"), ("journal", "moves")):
+        if table_sql(db, schema, table):
+            rename_column(db, schema, table, "task", "job")
+    for table in ("turns", "limits"):
+        if table_sql(db, "main", table):
+            db.execute(f"UPDATE main.{table} SET who = 'bot' WHERE who = 'contributor'")
+
+
 def split():
     """Once in a process: what an older desk left in DB goes to its own file."""
     if split.done != DB and os.path.exists(DB):
@@ -140,41 +183,65 @@ def split():
 split.done = None
 
 
+def contributors(db):
+    """The table "bots" of an older desk gets its new name.
+
+    Also renamed, by desk.py: the column "job" of takes and moves to "task", and the word "bot" for who wrote
+    a turn or a limit to "contributor".  old_names() is the way back.
+    """
+    if table_sql(db, "main", "bots") is None:
+        return
+    if table_sql(db, "main", "contributors") is None:
+        db.execute("ALTER TABLE bots RENAME TO contributors")
+    else:                                       # an older desk ran in between
+        set_aside(db, "bots")
+
+
 def database():
     """The file of who may enter, in a transaction of its own."""
     split()
     db = connect(file_of("auth"))
+    db.execute("BEGIN IMMEDIATE")
+    contributors(db)
     # "next" is a key that was made by renew and not used yet, "old" is the key
     # before the present one.
-    db.execute("""CREATE TABLE IF NOT EXISTS bots (
+    db.execute("""CREATE TABLE IF NOT EXISTS contributors (
         name TEXT PRIMARY KEY, final_end INTEGER NOT NULL,
         invite TEXT NOT NULL UNIQUE, invite_end INTEGER NOT NULL,
         key TEXT, key_end INTEGER, next TEXT, next_end INTEGER, old TEXT,
-        warning TEXT)""")
+        warning TEXT, uid TEXT, kind TEXT NOT NULL DEFAULT 'agent', removed INTEGER)""")
+    have = columns(db, "main", "contributors")
+    for column in ("uid TEXT", "kind TEXT NOT NULL DEFAULT 'agent'", "removed INTEGER"):
+        if column.split()[0] not in have:
+            db.execute(f"ALTER TABLE contributors ADD COLUMN {column}")
+    db.execute("CREATE UNIQUE INDEX IF NOT EXISTS contributors_uid ON contributors (uid)")
+    for r in db.execute("SELECT name FROM contributors WHERE uid IS NULL").fetchall():
+        db.execute("UPDATE contributors SET uid = ? WHERE name = ?", (uid(), r["name"]))
     # A code of the desk.  The invitation ties it to one admission: a bot that was
     # removed and invited again does not get its old code back.
     db.execute("CREATE TABLE IF NOT EXISTS codes (invite TEXT PRIMARY KEY, code TEXT NOT NULL UNIQUE, "
                "visits INTEGER NOT NULL DEFAULT 0, last INTEGER)")
+    db.execute("COMMIT")                        # a reader never commits, and the ids must stay
     db.execute("BEGIN IMMEDIATE")
     return db
 
 
 def warn(db, bot, text):
-    db.execute("UPDATE bots SET warning = ? WHERE name = ?",
+    db.execute("UPDATE contributors SET warning = ? WHERE name = ?",
                (f"{text} at {stamp(time.time())}", bot["name"]))
 
 
 def new_key(db, bot, column):
     key = "fuk_" + secrets.token_hex(32)
     end = min(int(time.time()) + KEY_LIFE, bot["final_end"])
-    db.execute(f"UPDATE bots SET {column} = ?, {column}_end = ? WHERE name = ?",
+    db.execute(f"UPDATE contributors SET {column} = ?, {column}_end = ? WHERE name = ?",
                (digest(key), end, bot["name"]))
     return {"name": bot["name"], "key": key, "key_end": stamp(end),
             "final_end": stamp(bot["final_end"])}
 
 
 def join(db, invite):
-    bot = db.execute("SELECT * FROM bots WHERE invite = ?", (digest(invite),)).fetchone()
+    bot = db.execute("SELECT * FROM contributors WHERE invite = ?", (digest(invite),)).fetchone()
     if bot is None:
         return 401, None, {"error": "unknown invitation"}
     if bot["key"]:
@@ -191,7 +258,7 @@ def sign_in(db, key):
     if not key:
         return None, 0
     now, key = time.time(), digest(key)
-    bot = db.execute("SELECT * FROM bots WHERE ? IN (key, next, old)", (key,)).fetchone()
+    bot = db.execute("SELECT * FROM contributors WHERE ? IN (key, next, old)", (key,)).fetchone()
     if bot is None:
         return None, 0
     if key == bot["old"]:
@@ -201,7 +268,7 @@ def sign_in(db, key):
     if end <= now:
         return None, 0
     if key == bot["next"]:
-        db.execute("UPDATE bots SET old = key, key = next, key_end = next_end, next = NULL "
+        db.execute("UPDATE contributors SET old = key, key = next, key_end = next_end, next = NULL "
                    "WHERE name = ?", (bot["name"],))
     return bot, end
 
@@ -273,8 +340,13 @@ def main(args):
         transfer(back=True)
         print("all tables are in one file again")
         return
-    if command not in ("invite", "list", "remove") or len(args) > 3:
-        sys.exit("use: invite NAME [TIME] | list | remove NAME | unsplit")
+    if command not in ("invite", "return", "list", "remove", "kind") or len(args) > 3:
+        sys.exit("use: invite NAME [TIME] | return NAME [TIME] | list | remove NAME | kind NAME agent|person | unsplit")
+    kind = ""
+    if command == "kind":
+        kind, life = life, ""
+        if kind not in KINDS_OF_CONTRIBUTOR:
+            sys.exit("a kind is " + " or ".join(KINDS_OF_CONTRIBUTOR))
     if command != "list" and not re.fullmatch(r"[a-z][a-z0-9-]{0,31}", name):
         sys.exit("a name has 1 to 32 characters: a-z, 0-9 and -, and starts with a letter")
     if not re.fullmatch(r"([1-9][0-9]{0,2}[hd])?", life):
@@ -283,25 +355,44 @@ def main(args):
     now = int(time.time())
     with closing(database()) as db:
         if command == "list":
-            for bot in db.execute("SELECT * FROM bots ORDER BY name"):
-                state = ("ended" if bot["final_end"] <= now else
+            for bot in db.execute("SELECT * FROM contributors ORDER BY name"):
+                state = ("removed" if bot["removed"] else
+                         "ended" if bot["final_end"] <= now else
                          "key until " + stamp(max(bot["key_end"], bot["next_end"] or 0))
                          if bot["key"] else
                          "invited until " + stamp(bot["invite_end"]))
                 warning = "  WARNING: " + bot["warning"] if bot["warning"] else ""
-                print(f"{bot['name']}  {state}  access until {stamp(bot['final_end'])}{warning}")
+                print(f"{bot['name']}  {bot['kind']}  {state}  access until {stamp(bot['final_end'])}  {bot['uid']}{warning}")
+        elif command == "kind":
+            if not db.execute("UPDATE contributors SET kind = ? WHERE name = ?", (kind, name)).rowcount:
+                sys.exit(f"no contributor {name}")
+            print(f"{name} is {'a person' if kind == 'person' else 'an agent'}", file=sys.stderr)
         elif command == "remove":
-            if not db.execute("DELETE FROM bots WHERE name = ?", (name,)).rowcount:
-                sys.exit(f"no bot {name}")
-            print(f"{name} is removed", file=sys.stderr)
+            # The row stays: the name and the id are not for somebody else.
+            bot = db.execute("SELECT invite FROM contributors WHERE name = ? AND removed IS NULL", (name,)).fetchone()
+            if bot is None:
+                sys.exit(f"no contributor {name}")
+            db.execute("DELETE FROM codes WHERE invite = ?", (bot["invite"],))
+            db.execute("UPDATE contributors SET removed = ?, final_end = 0, invite = ?, invite_end = 0, key = NULL, "
+                       "key_end = NULL, next = NULL, next_end = NULL, old = NULL, warning = NULL WHERE name = ?",
+                       (now, digest(secrets.token_hex(32)), name))
+            print(f"{name} is removed; 'return {name}' lets the same one in again", file=sys.stderr)
         else:
             invite = "fui_" + secrets.token_hex(32)
             final_end = now + (int(life[:-1]) * (HOUR if life[-1] == "h" else DAY) if life else 30 * DAY)
             invite_end = min(now + INVITE_LIFE, final_end)
-            try:
-                db.execute("INSERT INTO bots (name, final_end, invite, invite_end) VALUES (?, ?, ?, ?)",
-                           (name, final_end, digest(invite), invite_end))
-            except sqlite3.IntegrityError:
+            bot = db.execute("SELECT removed FROM contributors WHERE name = ?", (name,)).fetchone()
+            if command == "return":
+                if bot is None or not bot["removed"]:
+                    sys.exit(f"no removed contributor {name}")
+                db.execute("UPDATE contributors SET removed = NULL, final_end = ?, invite = ?, invite_end = ? WHERE name = ?",
+                           (final_end, digest(invite), invite_end, name))
+            elif bot is None:
+                db.execute("INSERT INTO contributors (name, final_end, invite, invite_end, uid) VALUES (?, ?, ?, ?, ?)",
+                           (name, final_end, digest(invite), invite_end, uid()))
+            elif bot["removed"]:
+                sys.exit(f"{name} was here before: 'return {name}' for the same one, another name for a new one")
+            else:
                 sys.exit(f"{name} exists; remove it first")
             print(invite)
             print(f"send it to {name} before {stamp(invite_end)}; it works once", file=sys.stderr)
