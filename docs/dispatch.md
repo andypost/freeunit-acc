@@ -104,7 +104,7 @@ titles, states and times, never the text of a letter.
 
 The name of a removed resident stays taken: `invite` refuses it, and
 `control-bot return NAME` lets the same one in again, with its id, letters and
-notes. A name that was removed by an older desk has no row and is free.
+notes; it also serves a resident whose access ended. A name that was removed by an older desk has no row and is free.
 
 ## What the desk does not forbid
 

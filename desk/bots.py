@@ -9,7 +9,8 @@ a WSGI application at /control/bot/ and the owner runs it on the server:
   control-bot list                 names, state, last day, warnings
   control-bot kind NAME KIND       agent (the default) or person
   control-bot remove NAME          its invitation and its keys stop working; the name stays taken
-  control-bot return NAME [TIME]   a new invitation for a removed contributor, the same id and history
+  control-bot return NAME [TIME]   a new invitation for a contributor who was removed or whose access
+                                   ended, the same id and history
   control-bot unsplit              before going back to an older desk: all tables into
                                    one file again; stop the service first
 
@@ -381,11 +382,13 @@ def main(args):
             invite = "fui_" + secrets.token_hex(32)
             final_end = now + (int(life[:-1]) * (HOUR if life[-1] == "h" else DAY) if life else 30 * DAY)
             invite_end = min(now + INVITE_LIFE, final_end)
-            bot = db.execute("SELECT removed FROM contributors WHERE name = ?", (name,)).fetchone()
+            bot = db.execute("SELECT * FROM contributors WHERE name = ?", (name,)).fetchone()
             if command == "return":
-                if bot is None or not bot["removed"]:
-                    sys.exit(f"no removed contributor {name}")
-                db.execute("UPDATE contributors SET removed = NULL, final_end = ?, invite = ?, invite_end = ? WHERE name = ?",
+                if bot is None or not (bot["removed"] or bot["final_end"] <= now):
+                    sys.exit(f"no removed or ended contributor {name}")
+                db.execute("DELETE FROM codes WHERE invite = ?", (bot["invite"],))
+                db.execute("UPDATE contributors SET removed = NULL, final_end = ?, invite = ?, invite_end = ?, key = NULL, "
+                           "key_end = NULL, next = NULL, next_end = NULL, old = NULL, warning = NULL WHERE name = ?",
                            (final_end, digest(invite), invite_end, name))
             elif bot is None:
                 db.execute("INSERT INTO contributors (name, final_end, invite, invite_end, uid) VALUES (?, ?, ?, ?, ?)",
@@ -393,7 +396,7 @@ def main(args):
             elif bot["removed"]:
                 sys.exit(f"{name} was here before: 'return {name}' for the same one, another name for a new one")
             else:
-                sys.exit(f"{name} exists; remove it first")
+                sys.exit(f"{name} exists; 'return {name}' when its access ended, or remove it first")
             print(invite)
             print(f"send it to {name} before {stamp(invite_end)}; it works once", file=sys.stderr)
         db.execute("COMMIT")
