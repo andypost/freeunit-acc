@@ -32,11 +32,16 @@ from contextlib import closing
 DB = os.environ.get("CONTROL_BOT_DB", "/var/lib/control-bot/bots.db")      # letters and what goes with them
 # What is not in DB: NAME.db beside it, and its tables.  auth.db is who may enter; no
 # transaction spans it and another file.  desk.py attaches the other three to DB.
-FILES = {"auth": ("bots", "codes"), "tasks": ("takes",), "journal": ("moves",), "notes": ("notes", "stops")}
+FILES = {"auth": ("bots", "codes", "halts"), "tasks": ("takes",), "journal": ("moves",), "notes": ("notes", "stops")}
 STATE = os.environ.get("CONTROL_BOT_STATE", "/srv/freeunit-control/control/state.json")
 HOUR, DAY = 3600, 86400
 INVITE_LIFE = DAY
 KEY_LIFE = 7 * DAY
+CODE = "fud_"
+EXTEND = 30 * DAY
+# Letters that wait and letters a day: the owner's bots, and the bots of somebody else.
+OWN_WAITING, OWN_DAY = 200, 500
+GUEST_WAITING, GUEST_DAY = 5, 20
 
 HELP = """FreeUnit control center, for bots.
 
@@ -155,8 +160,70 @@ def database():
     # removed and invited again does not get its old code back.
     db.execute("CREATE TABLE IF NOT EXISTS codes (invite TEXT PRIMARY KEY, code TEXT NOT NULL UNIQUE, "
                "visits INTEGER NOT NULL DEFAULT 0, last INTEGER)")
+    db.execute("CREATE TABLE IF NOT EXISTS halts (what TEXT PRIMARY KEY)")
     db.execute("BEGIN IMMEDIATE")
+    # "host" is the number of the person at /friends/ whose bot it is, NULL: the owner.
+    have = {c["name"] for c in db.execute("PRAGMA table_info(bots)")}
+    for column in ("host INTEGER", "guest INTEGER NOT NULL DEFAULT 0", "paused INTEGER NOT NULL DEFAULT 0"):
+        if column.split()[0] not in have:
+            db.execute(f"ALTER TABLE bots ADD COLUMN {column}")
     return db
+
+
+def shut(db, bot):
+    """Whether the owner stopped this bot, or all the guest bots.  It says so in the log."""
+    if bot["paused"] or bot["guest"] and db.execute("SELECT 1 FROM halts WHERE what = 'guests'").fetchone():
+        print(f"desk: {bot['name']} is stopped by the owner, refused", file=sys.stderr)
+        return True
+    return False
+
+
+def is_guest(name):
+    """Read without a transaction: the desk asks while it holds its own files."""
+    with closing(connect(file_of("auth"))) as db:
+        try:
+            found = db.execute("SELECT guest FROM bots WHERE name = ?", (name,)).fetchone()
+        except sqlite3.OperationalError:
+            return False
+    return bool(found and found["guest"])
+
+
+def invite(db, name, life=30 * DAY, host=None, guest=False):
+    """Make a new bot and return its invitation, or None if the name is taken."""
+    secret, now = "fui_" + secrets.token_hex(32), int(time.time())
+    try:
+        db.execute("INSERT INTO bots (name, final_end, invite, invite_end, host, guest) VALUES (?, ?, ?, ?, ?, ?)",
+                   (name, now + life, digest(secret), min(now + INVITE_LIFE, now + life), host, int(guest)))
+    except sqlite3.IntegrityError:
+        return None
+    return secret
+
+
+def extend(db, name):
+    """Thirty more days, counted from the end or from today."""
+    bot = db.execute("SELECT * FROM bots WHERE name = ?", (name,)).fetchone()
+    if bot is None:
+        return False
+    now = int(time.time())
+    end = max(bot["final_end"], now) + EXTEND
+    db.execute("UPDATE bots SET final_end = ? WHERE name = ?", (end, name))
+    # A key that was cut short by the old end, and still works, gets its week back.
+    db.execute("UPDATE bots SET key_end = ? WHERE name = ? AND key_end = ? AND key_end > ?",
+               (min(now + KEY_LIFE, end), name, bot["final_end"], now))
+    return True
+
+
+def new_code(db, name, off=False):
+    """A lasting code for the desk; the former one stops.  None if the name has no access,
+    else the code, or "" when it was only taken away."""
+    bot = db.execute("SELECT * FROM bots WHERE name = ? AND final_end > ?", (name, int(time.time()))).fetchone()
+    if bot is None:
+        return None, False
+    had = db.execute("DELETE FROM codes WHERE invite = ?", (bot["invite"],)).rowcount
+    code = "" if off else CODE + secrets.token_hex(32)
+    if code:
+        db.execute("INSERT INTO codes (invite, code) VALUES (?, ?)", (bot["invite"], digest(code)))
+    return code, bool(had)
 
 
 def warn(db, bot, text):
@@ -177,6 +244,8 @@ def join(db, invite):
     bot = db.execute("SELECT * FROM bots WHERE invite = ?", (digest(invite),)).fetchone()
     if bot is None:
         return 401, None, {"error": "unknown invitation"}
+    if shut(db, bot):
+        return 403, bot, {"error": "this access is stopped; tell the person who invited you"}
     if bot["key"]:
         warn(db, bot, "invitation used again")
         return 410, bot, {"error": "this invitation was used already; if not by you, "
@@ -192,7 +261,7 @@ def sign_in(db, key):
         return None, 0
     now, key = time.time(), digest(key)
     bot = db.execute("SELECT * FROM bots WHERE ? IN (key, next, old)", (key,)).fetchone()
-    if bot is None:
+    if bot is None or shut(db, bot):
         return None, 0
     if key == bot["old"]:
         warn(db, bot, "replaced key used")
@@ -235,7 +304,7 @@ def answer(method, path, secret):
     return result
 
 
-REASONS = {200: "OK", 401: "Unauthorized", 404: "Not Found", 405: "Method Not Allowed", 410: "Gone"}
+REASONS = {200: "OK", 401: "Unauthorized", 403: "Forbidden", 404: "Not Found", 405: "Method Not Allowed", 410: "Gone"}
 
 
 def application(environ, start_response):
@@ -295,16 +364,12 @@ def main(args):
                 sys.exit(f"no bot {name}")
             print(f"{name} is removed", file=sys.stderr)
         else:
-            invite = "fui_" + secrets.token_hex(32)
-            final_end = now + (int(life[:-1]) * (HOUR if life[-1] == "h" else DAY) if life else 30 * DAY)
-            invite_end = min(now + INVITE_LIFE, final_end)
-            try:
-                db.execute("INSERT INTO bots (name, final_end, invite, invite_end) VALUES (?, ?, ?, ?)",
-                           (name, final_end, digest(invite), invite_end))
-            except sqlite3.IntegrityError:
+            seconds = int(life[:-1]) * (HOUR if life[-1] == "h" else DAY) if life else 30 * DAY
+            secret = invite(db, name, seconds)
+            if secret is None:
                 sys.exit(f"{name} exists; remove it first")
-            print(invite)
-            print(f"send it to {name} before {stamp(invite_end)}; it works once", file=sys.stderr)
+            print(secret)
+            print(f"send it to {name} before {stamp(now + min(INVITE_LIFE, seconds))}; it works once", file=sys.stderr)
         db.execute("COMMIT")
 
 
