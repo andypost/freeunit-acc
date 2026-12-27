@@ -126,6 +126,26 @@ def run(name, action, command, **more):
     return True
 
 
+def forget(known):
+    """Drop the records of sites that this page deleted. The empty lock stays."""
+    for file in os.listdir(JOBS) if os.path.isdir(JOBS) else []:
+        name, end = os.path.splitext(file)
+        if end != ".json" or name in known or os.path.lexists(f"{SITES}/{name}"):
+            continue
+        with open(f"{JOBS}/{name}.lock", "a") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                continue
+            with open(f"{JOBS}/{file}") as f:
+                action = json.load(f).get("action")
+            # A build makes its folder a moment after its record, so only "delete".
+            if action == "delete":
+                for old in (".log", ".code", ".json"):
+                    if os.path.exists(f"{JOBS}/{name}{old}"):
+                        os.remove(f"{JOBS}/{name}{old}")
+
+
 def town():
     found = [{"name": p["name"], "status": p.get("status"), "type": p.get("type"),
               "url": p.get("primary_url") or None, "last": job(p["name"]),
@@ -133,6 +153,7 @@ def town():
              for p in ddev("list") or []]
     # A new site that DDEV does not know yet, or that failed before that.
     known = {p["name"] for p in found}
+    forget(known)
     for name in sorted(os.listdir(SITES)) if os.path.isdir(SITES) else []:
         last = job(name) if NAME.fullmatch(name) and name not in known else None
         if last and last["action"] in ("build", "delete") and last["state"] != "done":

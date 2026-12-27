@@ -125,6 +125,7 @@ esac
         self.assertEqual(self.settle("fresh"), "done")
         self.assertFalse((self.root / "sites/fresh").exists())
         self.assertEqual(self.ask("GET", "/p/fresh")[0], 404)
+        self.assertEqual([p.name for p in (self.root / "jobs").iterdir()], ["fresh.lock"])
 
     def test_map(self):
         found = json.loads(self.ask("GET", "/map")[1])
