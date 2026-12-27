@@ -169,6 +169,24 @@ class KeyToolTest(HttpTest):
             self.tool("add", name, fails=True)
         self.assertEqual(self.user(KEY), "admin")
 
+    def test_a_new_key_does_not_open_the_file_of_the_owner(self):
+        def status(key):
+            return self.request("GET", "/control/work.json", key)[0]
+
+        self.assertEqual(status(KEY), 200, "the test needs a work.json on the server")
+        first, second = self.tool("add", "first"), self.tool("add", "second")
+        self.assertEqual((self.user(first), self.user(second)), ("first", "second"))
+        self.assertEqual((status(first), status(second), status(KEY)), (404, 404, 200))
+        first, admin = self.tool("renew", "first"), self.tool("renew", "admin")
+        self.assertEqual((status(first), status(admin)), (404, 200))
+        self.tool("remove", "first")
+        self.tool("remove", "second")
+        # The other tests go on with the key that they know.
+        sock = ["curl", "-fsS", "--unix-socket", os.environ["CONTROL_SOCK"]]
+        base = "http://localhost/config/routes"
+        routes = subprocess.check_output([*sock, base], text=True)
+        subprocess.run([*sock, "-o", "/dev/null", "-X", "PUT", "-d", routes.replace(admin, KEY), base], check=True)
+
     def test_key_with_an_end(self):
         ci = self.tool("add", "ci-run", "1h")
         self.assertRegex(self.tool("list"), r"(?m)^ci-run  \d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")

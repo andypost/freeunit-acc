@@ -143,6 +143,12 @@ control-key remove test-bot   # the other keys keep working
 control-key add ci-run 2h     # a key with an end
 ```
 
+`add` copies the route of a key that is there, but without the files that only
+the owner may read: `work.json`. The key of the owner is the one from
+`config.key.json`, so change it with `renew`, never with `remove` and `add`.
+Before 2026-12-27 `add` copied `work.json`, too. Give each name from that time a
+new key, with `remove` and `add`; `renew` keeps the addresses of the old route.
+
 FreeUnit cannot compare times, so cron must run `control-key prune`, for
 example every 15 minutes. A key lives until the first run after its end.
 
@@ -175,7 +181,7 @@ If actions come, the route decides who may call them, not the page:
 
 | Right | May | For |
 |---|---|---|
-| `read` | see the page and the data | every key |
+| `read` | see the page and the data, without `work.json` | every key |
 | `test` | also start a test run | the test bot |
 | `admin` | everything | the owner |
 
