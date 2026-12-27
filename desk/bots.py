@@ -75,6 +75,12 @@ def file_of(name):
     return os.path.join(os.path.dirname(DB), name + ".db")
 
 
+def private_files():
+    """Make the missing files for their user only.  SQLite would follow the umask of the server and let everybody read them."""
+    for path in (DB, *map(file_of, FILES)):
+        os.close(os.open(path, os.O_RDWR | os.O_CREAT, 0o600))
+
+
 def connect(path):
     db = sqlite3.connect(path, timeout=5, isolation_level=None)
     db.row_factory = sqlite3.Row
@@ -136,6 +142,7 @@ def transfer(back=False):
 
     SQLite commits several files as one only without a write-ahead log, so none is set here.
     """
+    private_files()
     with closing(connect(DB)) as db:
         if not back and not any(table_sql(db, "main", t) for tables in FILES.values() for t in tables):
             return
@@ -176,7 +183,7 @@ def old_names(db):
 
 def split():
     """Once in a process: what an older desk left in DB goes to its own file."""
-    if split.done != DB and os.path.exists(DB):
+    if split.done != DB:
         transfer()
         split.done = DB
 
