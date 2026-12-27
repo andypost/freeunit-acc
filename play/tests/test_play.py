@@ -211,6 +211,27 @@ class Play(unittest.TestCase):
         os.remove(os.path.join(self.game.codes, "old"))
         self.assertEqual(self.call("/bots", {"name": "old"})[0], 422)
 
+    def test_a_model_gets_no_foreign_secret(self):
+        """The program prints its variables: the report has only what it needs, and the name that the player added."""
+        with mock.patch.dict(os.environ, {"GH_TOKEN": "tok-one", "FU_DESK_CODE_FILE": "/tmp/x", "OPENAI_API_KEY": "tok-two", "MY_OWN": "tok-three"}):
+            model = shlex.join([sys.executable, "-c", "import os; print('Готово'); print(*sorted(os.environ))"])
+            code = os.path.join(self.folder, "codes", "muse")
+            self.finish(self.bot("muse", "--run", model, "--env", "MY_OWN", "--code-file", code))
+            letter = next(m["letter"] for m in self.moves() if m["long"])
+            names = self.call(f"/letter/{letter}")[1].partition("<pre>")[2].partition("</pre>")[0].split()
+            self.assertTrue({"PATH", "MY_OWN"} <= set(names), names)
+            self.assertFalse({"GH_TOKEN", "FU_DESK_CODE_FILE", "OPENAI_API_KEY"} & set(names), names)
+            self.assertIn("OPENAI_API_KEY", play.bot.environment(["/usr/bin/codex"]))
+            self.assertNotIn("OPENAI_API_KEY", play.bot.environment(["claude"]))
+
+    def test_pi_gets_the_key_of_its_own_provider(self):
+        with open(os.path.join(self.folder, "settings.json"), "w") as f:
+            json.dump({"defaultProvider": "openrouter"}, f)
+        with mock.patch.dict(os.environ, {"PI_CODING_AGENT_DIR": self.folder, "OPENROUTER_API_KEY": "a", "DEEPSEEK_API_KEY": "b"}):
+            found = play.bot.environment(["pi"])
+        self.assertIn("OPENROUTER_API_KEY", found)
+        self.assertNotIn("DEEPSEEK_API_KEY", found)
+
     def test_a_bot_ends_with_the_game_that_started_it(self):
         self.call("/bots", {"name": "muse"})
         run = subprocess.run([*self.game.command("muse", sys.executable), "--with", "1"], timeout=20, capture_output=True)

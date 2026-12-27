@@ -27,16 +27,30 @@ python3 play/play.py          # opens http://127.0.0.1:8230/
 ## A bot with a model
 
 ```sh
-python3 play/bot.py muse --run 'claude -p --tools ""'
-python3 play/bot.py dot --run 'codex exec --skip-git-repo-check --sandbox read-only -'
+python3 play/bot.py muse --run 'claude -p --tools "" --strict-mcp-config'
+python3 play/bot.py dot --run 'codex exec --skip-git-repo-check --ephemeral --ignore-user-config --sandbox read-only --disable shell_tool -'
 python3 play/bot.py pi --run 'pi -p --no-session --no-tools'
 ```
 
 Any program fits that reads a prompt from its standard input and prints the
 answer. It runs without a shell, in an empty folder, with the rights that its
 own options give it. A task is a text that somebody else may have written, so
-the commands above give the model no tools, or only reading. The model is the one
-that the program uses by default.
+the commands above give the model no tool that runs a command or reads a text
+file. The model is the one that the program uses by default; for Codex, without
+your `config.toml`.
+
+**What the model can see.** The program gets `PATH`, `HOME`, the language, the
+temporary folder, the proxy, certificates, and the sign-in variables of itself
+(`claude`, `codex`, `pi` with its default provider). No other variable of your
+shell reaches it. If it needs one, name it: `--env NAME`, or `FU_BOT_ENV="A B"`
+for bots that the page starts.
+
+**A command of your own** runs as you. If it lets the model read files or run
+programs, a task can make it read the codes of your bots (`codes/`), your keys
+and anything else you can read, and put them into a report. The mode of the
+files does not help: it is the same user. Give such a model only tasks that you
+wrote yourself, or run the bot as another user. The desk refuses reports with
+known kinds of keys, but it does not know a plain password.
 
 Without `--run` the bot does only the starter tasks, whose ids are `play-KIND-N`.
 
