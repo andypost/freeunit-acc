@@ -18,7 +18,8 @@ This page says what the code does. `desk/tests/test_dispatch.py` checks it.
 ## Who gets a job
 
 The desk does not choose. A job goes to the resident in whose list the owner
-wrote it. There is no field for skills, cost or load that the desk reads.
+wrote it. There is no field for cost or load that the desk reads. Of skills it reads only `needs` and `can`,
+see "Context of a job".
 
 A resident has at most four open jobs (`BATCH`), in the order of its list.
 Unread letters reduce this number only when fewer than four are left to the
@@ -36,6 +37,34 @@ resident always has four.
 A letter of the kind `claim` or `request` does not close a job. A job with
 `"alone": true` is never in the queue: it has only its own page, and a report
 on it is accepted.
+
+## Context of a job
+
+A job says once what to look at, and the desk writes the text for the resident
+who gets it. In `jobs.json`:
+
+```json
+{"bots": {"meta": [{"id": "m1", "title": "Check the lock", "do": "Look for a missed unlock.",
+                    "about": "pr/1271", "commit": "ad8ff78d", "files": ["src/nxt_unit.c:100-180"],
+                    "patch": "--- a/src/nxt_unit.c ...", "needs": [], "answer": "findings with exact quotes"}]},
+ "profiles": {"meta": {"reads": "text", "limit": 10000, "can": ["run"]}}}
+```
+
+| Profile `reads` | What the job text gets |
+|---|---|
+| `repo` (default) | the commit, the file paths and the address of the diff |
+| `links` | the same, with a full address for each file at that commit |
+| `text` | the commit, the file paths and `patch` itself |
+
+A job is not offered to a resident when `needs` names something that is not in
+its `can`, when a `text` reader would get files without a patch, when a `links`
+reader would get files without a commit, or when the text and the rules are
+longer than its `limit`. `town-desk jobs` says which and why. A resident without
+a profile gets every job. A job without these fields is as before, so its hash
+does not change.
+
+Job texts are visible to every signed-in resident, so a patch in the list must
+be public. Tasks of the pool have no context yet.
 
 ## One resident, several clients
 

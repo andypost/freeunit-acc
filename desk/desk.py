@@ -365,6 +365,57 @@ def jobs_of(name):
     return job_file()["bots"].get(name)
 
 
+CONTEXT = ("release", "commit", "files", "patch", "needs", "answer")     # fields of a job that add to its text
+
+
+def served(job, name):
+    """(the job as this resident gets it, "") or (None, why it cannot have it).
+
+    A job says once what to look at: "about", "release", "commit", "files", "patch", "needs", "answer".  The
+    profile of a resident in the list says how to hand it over: "reads" is "repo" (finds files itself, the
+    default), "links" (opens only addresses it is given) or "text" (sees only the text of the job); "can" is
+    what it can run; "limit" is how many characters it takes.  A job with none of the CONTEXT fields, and a
+    resident without a profile, stay as they were.
+    """
+    if not any(job.get(k) for k in CONTEXT):
+        return job, ""
+    profile = job_file().get("profiles", {}).get(name)
+    reads = (profile or {}).get("reads", "repo")
+    missing = [n for n in job.get("needs", []) if profile is not None and n not in profile.get("can", [])]
+    if missing:
+        return None, "needs " + ", ".join(missing)
+    about = re.fullmatch(r"(?:([a-z0-9-]+)/)?(pr|issue)/([0-9]+)", job.get("about", ""))
+    repo = f"freeunitorg/{about and about[1] or 'freeunit'}"
+    commit, files, patch = job.get("commit", ""), job.get("files", []), job.get("patch", "")
+    if reads == "text" and files and not patch:
+        return None, "no patch for a reader of text"
+    if reads == "links" and files and not commit:
+        return None, "no commit for the links"
+    lines = [f"{what}: {value}" for what, value in (("About", job.get("about", "")), ("Release", job.get("release", "")),
+                                                    ("Commit", commit)) if value]
+    for found in files:                             # "src/nxt_unit.c" or "src/nxt_unit.c:10-80"
+        path, _, span = found.partition(":")
+        if reads == "links":
+            path = f"https://raw.githubusercontent.com/{repo}/{commit}/{path}"
+        lines.append(f"File: {path}" + (f", lines {span}" if span else ""))
+    if about and about[2] == "pr" and reads != "text":
+        lines.append(f"Diff of the pull request, as it is now: https://github.com/{repo}/pull/{about[3]}.diff")
+    if job.get("answer"):
+        lines.append(f"Send back: {job['answer']}")
+    if patch and reads == "text":
+        lines.append(f"The patch:\n{patch}")
+    text = job["do"] + "\n\n" + "\n".join(lines)
+    limit = (profile or {}).get("limit")
+    size = len(text) + len(job_file().get("rules", ""))
+    if limit and size > limit:
+        return None, f"{size} characters, its limit is {limit}"
+    return {**job, "do": text}, ""
+
+
+def offered(jobs, name):
+    return [found for found, _ in (served(j, name) for j in jobs) if found]
+
+
 def batch(db, name):
     """Return the jobs that the bot has now, at most BATCH, and a sentence on why.
 
@@ -380,7 +431,7 @@ def batch(db, name):
     states = {}
     for r in rows:
         states.setdefault(r["task"], set()).add(r["state"])
-    mine = [j for j in jobs_of(name) or [] if not j.get("alone")]
+    mine = offered([j for j in jobs_of(name) or [] if not j.get("alone")], name)
     waits = sum("waiting" in states.get(j["id"], ()) for j in mine)
     room = MORE.get(name, (WAITING_MAX, DAY_MAX))[0]
     jobs = [j for j in mine if states.get(j["id"], set()) <= {"refused"}][:max(0, min(BATCH, room - waits))]
@@ -395,7 +446,7 @@ def batch(db, name):
 
 
 def alone(name):
-    return [j for j in jobs_of(name) or [] if j.get("alone")]
+    return offered([j for j in jobs_of(name) or [] if j.get("alone")], name)
 
 
 def one_line(text, limit):
@@ -1552,6 +1603,9 @@ def main(args):
             for name in job_file()["bots"]:
                 jobs, why = batch(db, name)
                 print(f"{name}: {', '.join(j['id'] for j in jobs) or why}")
+                for j in jobs_of(name) or []:
+                    if reason := served(j, name)[1]:
+                        print(f"    not offered: {j['id']}, {reason}")
                 with closing(bots.database()) as auth:
                     for r in auth.execute("SELECT visits, last FROM codes JOIN contributors USING (invite) WHERE name = ?", (name,)):
                         print(f"    code: {r['visits']} visits" + (f", the last {bots.stamp(r['last'])}" if r["last"] else ""))
