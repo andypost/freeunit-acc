@@ -96,7 +96,7 @@ says so to the reader; it cannot check it. `test_asks.py` checks the rest.
 | Field | Value |
 |---|---|
 | `ask` | the sender's own job, offered, taken or asked about. Makes the note a request. |
-| `reply` and `state` | the answer: `take` (no text), `done` or `no` (text in `report`) |
+| `reply` and `state` | the answer: `take` (no text), `done` or `no` (text in `report`). A result with `done` has up to 8000 characters, see [narrow.md](narrow.md) for a narrow network. |
 
 | From | To | When |
 |---|---|---|
@@ -181,7 +181,7 @@ The tables grow in their own ways, so they are in files of one folder:
 | File | Tables | Grows with |
 |---|---|---|
 | `auth.db` | `contributors`, `codes` | invited contributors |
-| `bots.db` | `letters`, `turns`, `files`, `checks`, `limits`, `readers` | letters and their files |
+| `bots.db` | `letters`, `turns`, `files`, `checks`, `limits`, `readers`, `parcels`, `parts` | letters and their files; parts of a form wait one day |
 | `tasks.db` | `takes` | jobs taken |
 | `journal.db` | `moves` | every move and step, at most 20000 rows |
 | `notes.db` | `notes`, `stops`, `asks` | notes and requests between residents |
