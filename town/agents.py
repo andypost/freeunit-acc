@@ -242,18 +242,13 @@ def lock(town):
     return held
 
 
-def settle(town, name):
-    """A bot of the desk that may take tasks of the pool.  What the owner wrote about it stays."""
+def code_of(town, control, name):
+    """The code of a bot of this desk, which is invited at its first start."""
     if not os.path.exists(town.path("codes", name)):
         subprocess.run([sys.executable, os.path.join(REPOSITORY, "desk", "bots.py"), "invite", name, "999d"],
                        env={**os.environ, **town.environment()}, capture_output=True)      # it may be there already
-    with open(town.path("jobs.json"), encoding="utf-8") as f:
-        jobs = json.load(f)
-    if name not in jobs.setdefault("bots", {}):
-        jobs["bots"][name] = []
-        with open(town.path("jobs.json.new"), "w", encoding="utf-8") as f:
-            json.dump(jobs, f, ensure_ascii=False, indent=1)
-        os.replace(town.path("jobs.json.new"), town.path("jobs.json"))
+    with open(control.code_file(town, name), encoding="utf-8") as f:
+        return f.read().strip()
 
 
 def compose(town, *args):
@@ -280,9 +275,7 @@ def up(town, control, a):
         doors = []
         try:
             for name in names:
-                settle(town, name)
-                with open(control.code_file(town, name), encoding="utf-8") as f:
-                    code = f.read().strip()
+                code = code_of(town, control, name)
                 os.makedirs(town.path("agents", name), mode=0o700, exist_ok=True)
                 path = town.path("agents", name, "door.sock")
                 if len(os.fsencode(path)) > control.SOCKET_MAX:

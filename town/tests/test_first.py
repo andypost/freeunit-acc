@@ -193,7 +193,7 @@ class Talk(unittest.TestCase):
         self.assertEqual(code, 0, text)
         self.assertIn("starts with a letter", text)
         self.assertIn("pia may enter", text)
-        port = re.search(r"Open +http://127.0.0.1:([0-9]+)/", text)[1]
+        port = re.search(r"is open: http://127.0.0.1:([0-9]+)/", text)[1]
         with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(f"http://127.0.0.1:{port}/control/bot/desk") as answer:
             self.assertEqual(answer.status, 200)
         # A second run shows what runs and asks nothing.

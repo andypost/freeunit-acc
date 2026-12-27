@@ -289,9 +289,7 @@ def setup(folder, free, program):
         done = subprocess.run([sys.executable, program, "--dir", folder, "bot", "invite", name], stdout=subprocess.DEVNULL,
                               stderr=subprocess.PIPE, text=True)
         print(f"\nbot      {name} may enter" if not done.returncode else f"\nbot      {done.stderr.strip()}")
-    print(f"\nOpen     http://127.0.0.1:{port}/control/bot/desk"
-          + (" in the browser of Windows" if m["wsl"] else "")
-          + "\n         Only this computer can open it.")
+    town("play")
     if name and os.path.exists(os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(program))), "play", "bot.py")):
         print(f"Your bot unitctl town worker {name}")
     print("Look     unitctl town status\nStop     unitctl town down\nAll      unitctl town --help")
