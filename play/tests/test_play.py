@@ -1,0 +1,175 @@
+"""The game of one player: a real server on a free port, and real bots.
+
+  python3 -I -m unittest discover -s play/tests
+"""
+
+import html
+import json
+import os
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+import urllib.error
+import urllib.parse
+import urllib.request
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.dirname(HERE))
+
+import play  # noqa: E402
+
+OPEN = urllib.request.build_opener(urllib.request.ProxyHandler({}), play.bot.NoRedirect).open
+
+
+class Play(unittest.TestCase):
+    def setUp(self):
+        self.folder = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.folder)
+        play.desk.job_file.kept = (None, None)
+        self.server, self.game = play.serve(self.folder, 0)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+        self.addCleanup(self.game.stop_examples)
+        self.home = f"http://127.0.0.1:{self.game.port}"
+
+    def call(self, path, form=None, **headers):
+        headers = {"Origin": self.home, **{k.replace("_", "-"): v for k, v in headers.items()}}
+        data = None if form is None else urllib.parse.urlencode(form).encode()
+        try:
+            with OPEN(urllib.request.Request(self.home + path, data, headers), timeout=10) as r:
+                return r.status, r.read().decode()
+        except urllib.error.HTTPError as r:
+            with r:
+                return r.code, r.read().decode()
+
+    def state(self):
+        return json.loads(self.call("/state")[1])
+
+    def bot(self, name, *more):
+        self.assertEqual(self.call("/bots", {"name": name})[0], 303)
+        return subprocess.Popen([*self.game.command(name, sys.executable), "--pause", "0.05", "--once", *more],
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+
+    def finish(self, *runs):
+        said = [run.communicate(timeout=60)[0] for run in runs]
+        self.assertEqual([run.returncode for run in runs], [0] * len(runs), said)
+        return said
+
+    def test_three_bots_greet_and_do_every_task_once(self):
+        self.finish(*[self.bot(name) for name in ("muse", "dot", "pi")])
+        state = self.state()
+        self.assertEqual({t["state"] for t in state["tasks"]}, {"done"})
+        self.assertEqual(sum(b["sent"] for b in state["bots"]), len(play.STARTER))
+        greeted = {m["bot"] for m in state["moves"] if m["text"].startswith("Привет, мир! Я ")}
+        self.assertEqual(greeted, {"muse", "dot", "pi"})
+        self.assertEqual({b["state"] for b in state["bots"]}, {"ready"})
+
+    def test_a_second_round_can_have_the_same_answers(self):
+        self.finish(self.bot("muse"))
+        self.call("/round", {})
+        self.finish(self.bot("muse"))
+        self.assertEqual(self.state()["bots"][0]["sent"], 2 * len(play.STARTER))
+
+    def test_a_model_does_the_players_own_task(self):
+        self.call("/tasks", {"title": "Девиз", "do": "Придумай девиз."})
+        self.finish(self.bot("plain"))
+        self.assertEqual([t["title"] for t in self.state()["tasks"] if t["state"] == "free"], ["Девиз"])
+        model = [sys.executable, "-c", "import sys; t = sys.stdin.read(); print('## Девиз готов\\n' + str('Придумай девиз.' in t))"]
+        self.finish(self.bot("smart", "--run", shlex.join(model)))
+        move = next(m for m in self.state()["moves"] if m["what"] == "send" and m["task"] == "Девиз")
+        self.assertEqual((move["bot"], move["text"], move["long"]), ("smart", "Девиз готов", True))
+        self.assertIn("<pre>## Девиз готов\nTrue\n", self.call(f"/letter/{move['letter']}")[1])
+
+    def test_a_model_that_fails_gives_the_task_back_and_does_not_try_forever(self):
+        said = self.finish(self.bot("broken", "--run", shlex.join([sys.executable, "-c", "raise SystemExit(3)"])))
+        self.assertEqual(said[0].count("не вышло"), len(play.STARTER))
+        self.assertEqual({t["state"] for t in self.state()["tasks"]}, {"free"})
+
+    def test_the_player_accepts_or_sends_back(self):
+        self.finish(self.bot("muse"))
+        first, second = [m for m in self.state()["moves"] if m["waits"]][:2]
+        self.assertEqual(self.call("/letter", {"id": first["letter"], "good": 1})[0], 303)
+        self.assertEqual(self.call("/letter", {"id": first["letter"], "good": 0})[0], 422)
+        self.assertEqual(self.call("/letter", {"id": second["letter"], "good": 0})[0], 303)
+        self.assertEqual([t["title"] for t in self.state()["tasks"] if t["state"] == "free"], [second["task"]])
+
+    def test_the_examples_start_and_stop(self):
+        self.call("/examples", {"on": 1})
+        end = time.time() + 20
+        while time.time() < end and {b["state"] for b in self.state()["bots"]} & {"new"}:
+            time.sleep(0.2)
+        self.assertTrue(self.state()["examples"])
+        self.assertEqual({b["name"] for b in self.state()["bots"] if b["state"] != "new"}, set(play.EXAMPLES))
+        self.call("/examples", {"on": 0})
+        state = self.state()
+        self.assertFalse(state["examples"])
+        self.assertNotIn("taken", {t["state"] for t in state["tasks"]})
+
+    def test_the_same_name_keeps_its_code_and_the_page_never_shows_it(self):
+        self.call("/bots", {"name": "muse"})
+        path = os.path.join(self.folder, "codes", "muse")
+        with open(path) as f:
+            code = f.read()
+        self.assertEqual(self.call("/bots", {"name": "Muse "})[0], 303)
+        with open(path) as f:
+            self.assertEqual(f.read(), code)
+        self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
+        self.assertNotIn(code.strip(), self.call("/state")[1])
+        self.assertEqual(self.call("/bots", {"name": "../x"})[0], 422)
+
+    def test_another_site_reaches_nothing(self):
+        self.assertEqual(self.call("/round", {}, Origin="https://evil.example")[0], 403)
+        self.assertEqual(self.call("/state", Host="evil.example")[0], 403)
+        self.assertEqual(self.call("/control/bot/town.json", Host="evil.example")[0], 403)
+        self.assertEqual(len(self.state()["tasks"]), len(play.STARTER))
+
+    def test_no_answer_is_over_16_kb(self):
+        """Long names, texts of 4 bytes and signs that grow in HTML; the older moves and the parts lead to everything."""
+        for i in range(25):
+            self.call("/tasks", {"title": "\U0001f3e0&" * 100})
+        report = "".join(f"{i:04}" + "&\U0001f3e0" * 8 + "\n" for i in range(380))
+        model = [sys.executable, "-c", f"print({report!r})"]
+        name = "b" * 32
+        self.finish(self.bot(name, "--run", shlex.join(model)))
+        for i in range(12):
+            self.call("/bots", {"name": f"{i:x}".rjust(32, "c")})
+        with OPEN(self.home + "/") as r:
+            self.assertLess(len(r.read()) + len(str(r.headers)), 16384)
+        for path in ("/", "/state", f"/?bot={name}&brain=codex", "/play.js"):
+            self.assertLessEqual(len(self.call(path)[1].encode()), play.screen.ROOM, path)
+        seen, letters, path = [], [], "/state"
+        while path:
+            found = json.loads(self.call(path)[1])
+            seen += [m["n"] for m in found["moves"]]
+            letters += [m["letter"] for m in found["moves"] if m["long"]]
+            path = found["older"]
+        self.assertEqual(seen, list(range(seen[0], 0, -1)))
+        self.assertGreater(len(letters), 30)
+        text, part = "", 1
+        while (got := self.call(f"/letter/{letters[0]}?part={part}"))[0] == 200:
+            self.assertLessEqual(len(got[1].encode()), play.screen.ROOM)
+            text, part = text + html.unescape(got[1].partition("<pre>")[2].partition("</pre>")[0]), part + 1
+        self.assertGreater(part, 2)
+        self.assertEqual(text.rpartition("\n\nЗадание ")[0], report.strip()[:play.bot.REPORT_MAX])
+
+    def test_what_a_bot_wrote_is_text_on_the_page(self):
+        self.finish(self.bot("evil", "--run", shlex.join([sys.executable, "-c", "print('<script>x</script>')"])))
+        found = self.call("/")[1]
+        self.assertIn("&lt;script&gt;x", found)
+        self.assertNotIn("<script>x", found)
+
+    def test_bad_forms(self):
+        self.assertEqual(self.call("/tasks", {"title": " "})[0], 422)
+        self.assertEqual(self.call("/letter", {"id": "1"})[0], 404)
+        self.assertEqual(self.call("/letter/7")[0], 404)
+        self.assertEqual(self.call("/play.py")[0], 404)
+
+
+if __name__ == "__main__":
+    unittest.main()
