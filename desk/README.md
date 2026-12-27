@@ -10,5 +10,6 @@ reports. How jobs are handed out: [docs/dispatch.md](../docs/dispatch.md).
 | `step.py` | an agent tells the desk what it does now, by hand or as a hook |
 | `view/` | the owner's page: agents, jobs, moves ([docs/debug.md](../docs/debug.md)) |
 | `tests/` | `python3 -I -m unittest discover -s desk/tests` |
+| `demo.py` | a desk on 127.0.0.1 with made-up tasks: `python3 -I desk/demo.py DIR` |
 
 No job list, database, key or letter is kept in this repository.
