@@ -4,7 +4,8 @@
   python3 play/play.py [--port 8230] [--folder ~/.local/share/fu-play]
 
 It serves the real desk (desk/desk.py) with a database and tasks of its own, only on 127.0.0.1, so whoever
-uses this computer is the owner here.  Nothing is sent to the town on the internet.  bot.py is the resident.
+uses this computer is the owner here.  Of the town on the internet it only reads the open board (pulse.py).
+bot.py is the resident.
 """
 
 import argparse
@@ -17,6 +18,7 @@ import subprocess
 import sys
 import threading
 import time
+import webbrowser
 from contextlib import closing
 from socketserver import ThreadingMixIn
 from urllib.parse import parse_qs, urlencode
@@ -27,9 +29,11 @@ sys.path[1:1] = [HERE, os.path.join(HERE, "..", "desk")]
 import bot  # noqa: E402
 import bots  # noqa: E402
 import desk  # noqa: E402
+import pulse  # noqa: E402
 import screen  # noqa: E402
 
 PORT = 8230
+PULSE = "https://freeunit.andypost.dev/control/bot/town.json"
 BOT = os.path.join(HERE, "bot.py")
 SHOWN = 15                                          # moves that are read for one page; fewer may fit
 ONLINE, BUSY = 20, 400                              # seconds without a word: a free bot is away, one with a task is lost
@@ -58,16 +62,17 @@ def save(path, value):
 
 
 class Game:
-    def __init__(self, folder, port):
+    def __init__(self, folder, port, source=""):
+        self.pulse = pulse.Pulse(source)
         self.folder, self.port = os.path.abspath(folder), port
         self.codes = os.path.join(self.folder, "codes")
         os.makedirs(self.codes, mode=0o700, exist_ok=True)
         bots.DB = os.path.join(self.folder, "bots.db")
         desk.JOBS, desk.TASKS = os.path.join(self.folder, "jobs.json"), os.path.join(self.folder, "tasks.json")
         desk.SITE = f"127.0.0.1:{port}"
-        self.lock = threading.Lock()                # of the two files and of the examples
+        self.lock = threading.Lock()                # of the two files and of self.running
         self.contact = {}                           # name: when it last asked the desk for anything
-        self.examples = {}
+        self.running = {}                           # name: the process of a bot that this server started
         if not os.path.exists(desk.JOBS):
             save(desk.JOBS, {"rules": RULES, "bots": {}})
         if not os.path.exists(desk.TASKS):
@@ -127,26 +132,38 @@ class Game:
             args += ["--code-file", os.path.join(self.codes, name)]
         return args
 
-    def start_examples(self):
-        for name in EXAMPLES:
-            self.new_bot(name)
-            with self.lock:
-                if name not in self.examples or self.examples[name].poll() is not None:
-                    self.examples[name] = subprocess.Popen(self.command(name, sys.executable), stdin=subprocess.DEVNULL)
-
-    def stop_examples(self):
+    def start(self, name, brain=""):
+        """Run the bot here, so that nobody needs a terminal.  Only the commands of BRAINS, never one from the page."""
+        if brain and (brain not in BRAINS or shutil.which(brain) is None):
+            raise Refused("Программы для этой модели на компьютере нет. Поставьте её или выберите «Никто».")
+        self.new_bot(name)
         with self.lock:
-            for run in self.examples.values():
-                run.terminate()
-            for run in self.examples.values():
+            if name in self.running and self.running[name].poll() is None:
+                raise Refused(f"{name} уже работает. Сначала остановите его.")
+            self.running[name] = subprocess.Popen(self.command(name, sys.executable) + (["--run", BRAINS[brain]] if brain else []),
+                                                  stdin=subprocess.DEVNULL)
+
+    def stop(self, names):
+        """Stop bots that run here.  A bot gives its task back; the rest is for one that could not."""
+        with self.lock:
+            gone = {name: self.running.pop(name) for name in names if name in self.running}
+        for run in gone.values():
+            run.terminate()
+        for run in gone.values():
+            try:
+                run.wait(10)
+            except subprocess.TimeoutExpired:
+                run.kill()
                 run.wait()
-            held, self.examples = list(self.examples), {}
-        with closing(desk.database()) as db:        # what they held is free at once
-            for name in held:
+        with closing(desk.database()) as db:
+            for name in gone:
                 for task in desk.taken(db, name):
                     desk.take_one(db, name, task, {"back": "1", "why": "other"})
                 self.contact.pop(name, None)
             db.execute("COMMIT")
+
+    def runs(self, name):
+        return name in self.running and self.running[name].poll() is None
 
     def settle(self, number, good):
         """The player reads a report.  Accepted: it stays closed.  Sent back: the task is free again."""
@@ -183,10 +200,10 @@ class Game:
             task, seen = holding.get(name, ""), self.contact.get(name)
             here = seen is not None and now - seen < (BUSY if task else ONLINE)
             found.append({"name": name, "state": ("works" if here else "lost") if task else "ready" if here else "new" if seen is None and name not in sent else "away",
-                          "task": task, "sent": sent.get(name, 0), "command": shlex.join(self.command(name))})
+                          "task": task, "sent": sent.get(name, 0), "runs": self.runs(name), "command": shlex.join(self.command(name))})
         found.sort(key=lambda b: ("works", "ready", "lost", "new", "away").index(b["state"]))
         return {"bots": found, "tasks": [t for t in tasks if t["state"] != "done"] + [t for t in reversed(tasks) if t["state"] == "done"],
-                "moves": moves[:SHOWN], "more": len(moves) > SHOWN, "examples": any(p.poll() is None for p in self.examples.values()),
+                "ops": self.pulse.now(), "moves": moves[:SHOWN], "more": len(moves) > SHOWN, "examples": any(map(self.runs, EXAMPLES)),
                 "brains": [{"name": n, "run": run, "here": shutil.which(n) is not None} for n, run in BRAINS.items()],
                 "python": sys.version.split()[0]}
 
@@ -194,8 +211,11 @@ class Game:
         """Do what the form says and return the address to go to, or None."""
         if path == "/bots":
             name = form.get("name", "").strip().lower()
+            if form.get("how") == "here":
+                self.start(name, form.get("brain", ""))
+                return "/#now"
             self.new_bot(name)
-            return "/?" + urlencode({"bot": name, "brain": form.get("brain", "")}) + "#own"
+            return "/?" + urlencode({"bot": name, "brain": form.get("brain", ""), "how": "terminal"}) + "#own"
         if path == "/tasks":
             self.new_task(form.get("title", ""), form.get("do", ""))
             return "/#todo"
@@ -203,7 +223,14 @@ class Game:
             self.new_round()
             return "/#todo"
         if path == "/examples":
-            self.start_examples() if form.get("on") == "1" else self.stop_examples()
+            if form.get("on") != "1":
+                self.stop(EXAMPLES)
+            for name in EXAMPLES if form.get("on") == "1" else ():
+                if not self.runs(name):
+                    self.start(name)
+            return "/#now"
+        if path == "/stop":
+            self.stop([form.get("name", "")])
             return "/#now"
         if path == "/letter" and re.fullmatch(r"[0-9]{1,9}", form.get("id", "")) and form.get("good") in ("0", "1"):
             self.settle(int(form["id"]), form["good"] == "1")
@@ -249,9 +276,11 @@ class Game:
                 except Refused as why:
                     status, text = "422 Unprocessable Content", screen.home(self.state(), notice=str(why)[:300], form=form)
         elif method == "GET" and path == "/":
-            text = screen.home(self.state(number("before", 0)), query.get("bot", ""), query.get("brain", ""))
+            text = screen.home(self.state(number("before", 0)), query.get("bot", ""), query.get("brain", ""), query.get("how") == "terminal")
         elif method == "GET" and path == "/state":
             text, kind = screen.as_json(self.state(number("before", 0))), "application/json"
+        elif method == "GET" and path == "/now":
+            text, kind = screen.as_text(self.state()), "text/plain"
         elif method == "GET" and path == "/play.js":
             with open(os.path.join(HERE, "play.js"), encoding="utf-8") as f:
                 text, kind = f.read(), "text/javascript"
@@ -287,11 +316,11 @@ class Quiet(WSGIRequestHandler):
         pass
 
 
-def serve(folder, port):
+def serve(folder, port, source=""):
     """The server and its game.  Port 0 takes a free one."""
     os.umask(0o077)
     server = make_server("127.0.0.1", port, None, Server, Quiet)
-    game = Game(folder, server.server_port)
+    game = Game(folder, server.server_port, source)
     server.set_app(game.application)
     return server, game
 
@@ -300,18 +329,22 @@ def main(args):
     parser = argparse.ArgumentParser(description="A town for one player, on this computer.")
     parser.add_argument("--port", type=int, default=PORT)
     parser.add_argument("--folder", default=bot.FOLDER)
+    parser.add_argument("--pulse", default=PULSE, metavar="URL", help="the board of another town to show, or '' for none")
+    parser.add_argument("--no-browser", action="store_true", help="do not open the page")
     a = parser.parse_args(args)
     try:
-        server, game = serve(a.folder, a.port)
+        server, game = serve(a.folder, a.port, a.pulse)
     except OSError as why:
         sys.exit(f"play: port {a.port}: {why.strerror}. Is the game open already? Else choose another one with --port")
     print(f"Город открыт: http://127.0.0.1:{a.port}/\nЗакрыть: Ctrl+C", flush=True)
+    if not a.no_browser:
+        threading.Thread(target=webbrowser.open, args=(f"http://127.0.0.1:{a.port}/",), daemon=True).start()
     try:
         server.serve_forever()
     except KeyboardInterrupt:
         print("\nГород закрыт. Боты и задания остались в " + game.folder)
     finally:
-        game.stop_examples()
+        game.stop(list(game.running))
 
 
 if __name__ == "__main__":

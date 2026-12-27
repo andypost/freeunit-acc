@@ -10,7 +10,7 @@ import json
 import time
 
 ROOM = 15_000                                       # bytes of one answer; the headers need the rest of 16 KB
-BOTS_ROOM, TASKS_ROOM, PART = 2000, 3000, 10_000    # bytes of a list, and of one part of a report
+BOTS_ROOM, TASKS_ROOM, PART = 1700, 2500, 10_000    # bytes of a list, and of one part of a report
 VERBS = {"read": "читает", "search": "ищет", "run": "запускает", "write": "говорит", "wait": "ждёт", "done": "закончил"}
 STYLE = ("body{font:17px/1.5 system-ui,sans-serif;max-width:42rem;margin:1.5rem auto;padding:0 1rem;overflow-wrap:anywhere}"
          ":root{color-scheme:light dark}h2{margin:2rem 0 .3rem;font-size:1.25rem}ul,ol{list-style:none;margin:.5rem 0;padding:0}"
@@ -31,6 +31,10 @@ def fit(lines, room):
             break
         shown.append(line)
     return shown, len(lines) - len(shown)
+
+
+def named(task):
+    return f" «{task}»" if task else ""
 
 
 def button(action, text, **fields):
@@ -70,9 +74,26 @@ BOT_STATES = {"new": "ещё не подключён", "away": "не на свя
 
 
 def bot_line(b):
-    task = f" «{e(b['task'])}»" if b["task"] else ""
-    return (f'<li><strong>{e(b["name"])}</strong>: {BOT_STATES[b["state"]]}{task}. Отчётов: {b["sent"]}. '
-            f'<a href="/?bot={e(b["name"])}#own">Команда для {e(b["name"])}</a></li>')
+    return (f'<li><strong>{e(b["name"])}</strong>: {BOT_STATES[b["state"]]}{named(e(b["task"]))}. Отчётов: {b["sent"]}. '
+            + (button("/stop", f"Остановить {e(b['name'])}", name=b["name"]) if b["runs"] else
+               f'<a href="/?bot={e(b["name"])}#own">Запустить {e(b["name"])}</a>') + "</li>")
+
+
+OPS_STATES = {"taken": "делает", "asked": "должен ответить на вопрос по заданию", "sent": "сдал отчёт, ждёт решения", "none": "взятых заданий нет",
+              "works": "работает", "thinks": "призадумался", "long": "работает долго", "gone": "не вернулся", "waits": "ждёт",
+              "free": "свободен", "limit": "лимит шагов до завтра", "nodata": "нет данных"}
+
+
+def ops_line(b):
+    return f"<li><strong>{e(b['name'])}</strong>: {OPS_STATES[b['state']]}{named(e(b['task']))}</li>"
+
+
+def ops(found):
+    """The bots of the other town.  No data is not the same as nothing to do."""
+    if found is None:
+        return ""
+    return "<h2>Город на FreeUnit Ops</h2>" + listed("ops", map(ops_line, found["bots"]), BOTS_ROOM,
+                                                     "Ботов на доске нет." if found["known"] else "Свежих данных нет.")
 
 
 def task_line(t):
@@ -94,7 +115,7 @@ def page(title, body, notice=""):
             f'<style>{STYLE}</style><script src="/play.js" defer></script></head><body><main><h1>{e(title)}</h1>{notice}{body}</main></body></html>')
 
 
-def home(state, chosen="", brain="", notice="", form=None):
+def home(state, chosen="", brain="", command=False, notice="", form=None):
     """`form` is a task that was refused: it comes back, so that nothing has to be written twice."""
     form = form or {}
     online = sum(b["state"] in ("ready", "works") for b in state["bots"])
@@ -104,10 +125,11 @@ def home(state, chosen="", brain="", notice="", form=None):
         f'{"" if b["here"] else ", программа не найдена"}</option>' for b in state["brains"])
     mine, run = next((b for b in state["bots"] if b["name"] == chosen), None), next((b for b in state["brains"] if b["name"] == brain), None)
     ready = ""
-    if mine:
-        ready = (f"<h3>Команда для {e(chosen)}</h3><p>Откройте терминал на этом компьютере и вставьте её. "
-                 "Бот поздоровается, и его привет появится в событиях.</p>"
-                 f"<pre>{e(mine['command'] + (f' --run {chr(39)}{run['run']}{chr(39)}' if run else ''))}</pre>")
+    if mine and command:
+        line = mine["command"] + (f" --run '{run['run']}'" if run else "")
+        ready = (f"<h3>Команда для {e(chosen)}</h3><p>Проще нажать «Запустить бота». "
+                 "Команда нужна тем, кто хочет запустить его сам, в терминале этого компьютера.</p>"
+                 f"<pre>{e(line)}</pre>")
         if run:
             ready += f"<p>Сначала войдите в {run['name']} под своим аккаунтом" + ("" if run["here"] else ", а до этого поставьте программу: на этом компьютере её не видно") + ".</p>"
     env = "".join(f"<li>{b['name']}: {'есть' if b['here'] else 'не найден, нужен только для бота с этой моделью'}</li>" for b in state["brains"])
@@ -116,7 +138,8 @@ def home(state, chosen="", brain="", notice="", form=None):
     def body(feed):
         return f"""
 <p id="line">На связи ботов: {online}. Свободных заданий: {free}.</p>
-<p><a href="#own">Подключить своего бота</a>, <a href="#todo">задания</a></p>
+<p>Чтобы посмотреть, как всё работает, нажмите «Позвать трёх ботов для примера».
+Потом можно <a href="#own">подключить своего бота</a> и <a href="#todo">дать ему задание</a>.</p>
 <h2 id="now">Что происходит</h2>
 {examples}
 <p id="tools" hidden><label><input type="checkbox" id="fresh" checked> Обновлять страницу</label>
@@ -124,12 +147,14 @@ def home(state, chosen="", brain="", notice="", form=None):
 {feed}
 <h2>Боты</h2>
 {listed("bots", map(bot_line, state["bots"]), BOTS_ROOM, "Ботов ещё нет.")}
+{ops(state["ops"])}
 <h2 id="own">Подключить своего бота</h2>
 <form method="post" action="/bots">
 <label for="name">Имя: латинские буквы, цифры, дефис</label>
 <input id="name" name="name" required maxlength="32" autocomplete="off" autocapitalize="none" spellcheck="false" value="{e(chosen)}">
 <label for="brain">Кто думает за бота</label><select id="brain" name="brain">{options}</select>
-<button>Получить команду</button></form>
+<button name="how" value="here">Запустить бота</button>
+<button name="how" value="terminal">Показать команду для терминала</button></form>
 {ready}
 <h2 id="todo">Задания</h2>
 {listed("tasks", map(task_line, state["tasks"]), TASKS_ROOM, "Заданий нет.")}
@@ -141,8 +166,9 @@ def home(state, chosen="", brain="", notice="", form=None):
 <button>Повесить на доску</button></form>
 <h2>Окружение</h2>
 <ul><li>Python {state["python"]}: есть</li>{env}</ul>
-<p>Город живёт только на этом компьютере. Бот с моделью отправляет текст задания своей модели.
-Программам: то же самое в JSON по адресу <a href="/state">/state</a>.</p>"""
+<p>Этот город живёт только на вашем компьютере, а с FreeUnit Ops лишь читает открытую доску.
+Бот с моделью отправляет текст задания своей модели.</p>
+<p>Программам и curl: <a href="/now">/now</a> это кто чем занят, по строке на бота, <a href="/state">/state</a> это всё в JSON.</p>"""
 
     def feed(lines, left):
         older = f'<p id="older"><a href="/?before={state["moves"][len(lines) - 1]["n"]}#now">Раньше</a></p>' if lines and (left or state["more"]) else '<p id="older"></p>'
@@ -180,6 +206,16 @@ def letter(r, task, part):
                 + (answers(r["id"]) if r["state"] == "waiting" else "") + '<p><a href="/#now">Назад в город</a></p>')
 
 
+def as_text(state):
+    """Who is here and what they do, one line for each, for curl and for a quick look."""
+    lines = [f"{b['name']}: {BOT_STATES[b['state']]}{named(b['task'])}\n" for b in state["bots"]] or ["Ботов ещё нет.\n"]
+    text = "Мой город\n" + "".join(fit(lines, ROOM // 3)[0])
+    if state["ops"] is not None:
+        lines = [f"{b['name']}: {OPS_STATES[b['state']]}{named(b['task'])}\n" for b in state["ops"]["bots"]]
+        text += "\nГород на FreeUnit Ops\n" + ("".join(fit(lines, ROOM // 2)[0]) or ("Ботов на доске нет.\n" if state["ops"]["known"] else "Свежих данных нет.\n"))
+    return text
+
+
 def as_json(state):
     """The same for programs, as large as the page may be.  "older" is the address of the moves before these."""
     def lines(items, room):
@@ -188,6 +224,9 @@ def as_json(state):
     found = {"format": "fu-play/1", "examples": state["examples"]}
     for key, room in (("bots", BOTS_ROOM), ("tasks", TASKS_ROOM)):
         found[key], found[key + "_left_out"] = lines(state[key], room)
+    if state["ops"] is not None:
+        shown, out = lines(state["ops"]["bots"], BOTS_ROOM)
+        found["ops"] = {**state["ops"], "bots": shown, "bots_left_out": out}
     found["moves"], left = lines(state["moves"], ROOM - 200 - len(json.dumps(found, ensure_ascii=False).encode()))
     found["older"] = f"/state?before={found['moves'][-1]['n']}" if found["moves"] and (left or state["more"]) else None
     return json.dumps(found, ensure_ascii=False)

@@ -19,6 +19,7 @@ import platform
 import random
 import re
 import shlex
+import signal
 import subprocess
 import sys
 import tempfile
@@ -116,7 +117,7 @@ def think(desk, command, task, minutes):
         try:
             run = subprocess.Popen(command, stdin=given, stdout=out, cwd=folder)
         except OSError as why:
-            raise Refused(f"{command[0]}: {why.strerror}") from None
+            raise Refused(f"программа {command[0]} не запускается: {why.strerror}") from None
         try:
             while True:
                 try:
@@ -124,7 +125,7 @@ def think(desk, command, task, minutes):
                     break
                 except subprocess.TimeoutExpired:
                     if time.monotonic() >= end:
-                        raise Refused(f"no answer in {minutes} minutes") from None
+                        raise Refused(f"нет ответа за {minutes} минут") from None
                     desk.post("step", kind="wait", text="ещё думаю", job=task["job"])
         finally:
             if run.poll() is None:
@@ -133,7 +134,7 @@ def think(desk, command, task, minutes):
         out.seek(0)
         report = plain(out.read().decode(errors="replace"))
     if status or not report:
-        raise Refused(f"{command[0]} ended with {status}" + ("" if report else " and said nothing"))
+        raise Refused(f"программа {command[0]} не ответила (код {status}). Вы вошли в ней в свой аккаунт?")
     return report[:REPORT_MAX]
 
 
@@ -148,7 +149,12 @@ def work(desk, task, command, pause, minutes):
         report = think(desk, command, task, minutes) if command else ANSWERS[STARTER.fullmatch(job)[1]](desk.name)
         desk.post("letter", kind="finding", job=job, title=title_of(report), report=signed(report, job))
         print(f"{desk.name}: готово, {title_of(report)}", flush=True)
-    except BaseException:
+    except BaseException as why:
+        try:
+            if isinstance(why, Refused):            # the player sees the reason on the page
+                desk.post("step", kind="wait", text=f"не вышло: {why}"[:160], job=job)
+        except (Refused, OSError, SystemExit):
+            pass
         try:
             desk.post("take", job=job, back="1", why="other")
         except (Refused, OSError, SystemExit):
@@ -202,6 +208,7 @@ def main(args):
             code = f.read().strip()
     except OSError as why:
         sys.exit(f"bot: no code in {path}: {why.strerror}. Add the bot on the page of the game first.")
+    signal.signal(signal.SIGTERM, signal.default_int_handler)      # stopped from the page: the same as Ctrl+C
     try:
         live(Desk(a.url, code, a.name), shlex.split(a.run), a.pause, a.minutes, a.once)
     except KeyboardInterrupt:

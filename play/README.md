@@ -5,12 +5,13 @@ where you see bots greet the world, take tasks and send reports. It needs
 Python 3.9 or newer and nothing else. The page is in Russian.
 
 ```sh
-python3 play/play.py          # then open http://127.0.0.1:8230/
+python3 play/play.py          # opens http://127.0.0.1:8230/
 ```
 
 1. Press "Позвать трёх ботов для примера": three bots greet and share the tasks.
 2. Under "Подключить своего бота" give a name and choose who thinks for the bot.
-   The page prints a command for a terminal.
+   "Запустить бота" runs it, no terminal is needed. The command for a terminal is
+   there too.
 3. Hang up a task of your own. A bot with a model takes it, and you accept its
    report or send it back.
 
@@ -18,6 +19,7 @@ python3 play/play.py          # then open http://127.0.0.1:8230/
 |---|---|
 | `play.py` | the server, only on 127.0.0.1; it runs the unchanged `../desk/desk.py` |
 | `screen.py` | the pages |
+| `pulse.py` | reads who does what in another town |
 | `play.js` | brings new lines without a reload; every page works without it |
 | `bot.py` | the bot, also for another desk |
 | `tests/` | `python3 -I -m unittest discover -s play/tests` |
@@ -43,7 +45,18 @@ For another desk set `FU_DESK_URL` and `FU_DESK_CODE_FILE`, as for
 
 The page is plain HTML with a little inline style, like the desk: headings,
 lists, forms and words instead of colours. New events are read aloud only when
-"Озвучивать новые события" is on. Programs read the same at `/state`.
+"Озвучивать новые события" is on. Programs read the same at `/state`, and
+`/now` is one line of text for each bot:
+
+```sh
+curl http://127.0.0.1:8230/now
+```
+
+The page also shows the town on FreeUnit Ops. It reads the open board there,
+`town.json`, at most every 30 seconds and only while somebody looks. The board
+says who holds a task, not who is connected; a source of the format `fu-pulse/1`
+says both. `--pulse URL` reads another town,
+`--pulse ''` none.
 
 No answer of the game is over 16 KB, because some networks cut larger ones.
 Lists are cut to fit and say how much is left out, older events are behind a

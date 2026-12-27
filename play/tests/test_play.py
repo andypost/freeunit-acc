@@ -17,6 +17,8 @@ import unittest
 import urllib.error
 import urllib.parse
 import urllib.request
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
@@ -35,7 +37,7 @@ class Play(unittest.TestCase):
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.addCleanup(self.server.server_close)
         self.addCleanup(self.server.shutdown)
-        self.addCleanup(self.game.stop_examples)
+        self.addCleanup(lambda: self.game.stop(list(self.game.running)))
         self.home = f"http://127.0.0.1:{self.game.port}"
 
     def call(self, path, form=None, **headers):
@@ -50,6 +52,14 @@ class Play(unittest.TestCase):
 
     def state(self):
         return json.loads(self.call("/state")[1])
+
+    def moves(self):
+        """All of them, also the older ones."""
+        found, path = [], "/state"
+        while path:
+            page = json.loads(self.call(path)[1])
+            found, path = found + page["moves"], page["older"]
+        return found
 
     def bot(self, name, *more):
         self.assertEqual(self.call("/bots", {"name": name})[0], 303)
@@ -66,7 +76,7 @@ class Play(unittest.TestCase):
         state = self.state()
         self.assertEqual({t["state"] for t in state["tasks"]}, {"done"})
         self.assertEqual(sum(b["sent"] for b in state["bots"]), len(play.STARTER))
-        greeted = {m["bot"] for m in state["moves"] if m["text"].startswith("Привет, мир! Я ")}
+        greeted = {m["bot"] for m in self.moves() if m["text"].startswith("Привет, мир! Я ")}
         self.assertEqual(greeted, {"muse", "dot", "pi"})
         self.assertEqual({b["state"] for b in state["bots"]}, {"ready"})
 
@@ -82,7 +92,7 @@ class Play(unittest.TestCase):
         self.assertEqual([t["title"] for t in self.state()["tasks"] if t["state"] == "free"], ["Девиз"])
         model = [sys.executable, "-c", "import sys; t = sys.stdin.read(); print('## Девиз готов\\n' + str('Придумай девиз.' in t))"]
         self.finish(self.bot("smart", "--run", shlex.join(model)))
-        move = next(m for m in self.state()["moves"] if m["what"] == "send" and m["task"] == "Девиз")
+        move = next(m for m in self.moves() if m["what"] == "send" and m["task"] == "Девиз")
         self.assertEqual((move["bot"], move["text"], move["long"]), ("smart", "Девиз готов", True))
         self.assertIn("<pre>## Девиз готов\nTrue\n", self.call(f"/letter/{move['letter']}")[1])
 
@@ -90,10 +100,11 @@ class Play(unittest.TestCase):
         said = self.finish(self.bot("broken", "--run", shlex.join([sys.executable, "-c", "raise SystemExit(3)"])))
         self.assertEqual(said[0].count("не вышло"), len(play.STARTER))
         self.assertEqual({t["state"] for t in self.state()["tasks"]}, {"free"})
+        self.assertTrue(any("Вы вошли" in m["text"] for m in self.moves()))
 
     def test_the_player_accepts_or_sends_back(self):
         self.finish(self.bot("muse"))
-        first, second = [m for m in self.state()["moves"] if m["waits"]][:2]
+        first, second = [m for m in self.moves() if m["waits"]][:2]
         self.assertEqual(self.call("/letter", {"id": first["letter"], "good": 1})[0], 303)
         self.assertEqual(self.call("/letter", {"id": first["letter"], "good": 0})[0], 422)
         self.assertEqual(self.call("/letter", {"id": second["letter"], "good": 0})[0], 303)
@@ -109,6 +120,19 @@ class Play(unittest.TestCase):
         self.call("/examples", {"on": 0})
         state = self.state()
         self.assertFalse(state["examples"])
+        self.assertNotIn("taken", {t["state"] for t in state["tasks"]})
+
+    def test_a_bot_starts_and_stops_from_the_page(self):
+        self.assertEqual(self.call("/bots", {"name": "muse", "how": "here", "brain": "rm"})[0], 422)
+        self.assertEqual(self.call("/bots", {"name": "muse", "how": "here"})[0], 303)
+        self.assertEqual(self.call("/bots", {"name": "muse", "how": "here"})[0], 422)
+        end = time.time() + 20
+        while time.time() < end and self.state()["bots"][0]["state"] != "works":
+            time.sleep(0.1)
+        self.assertIn("Остановить muse", self.call("/")[1])
+        self.assertEqual(self.call("/stop", {"name": "muse"})[0], 303)
+        state = self.state()
+        self.assertFalse(state["bots"][0]["runs"])
         self.assertNotIn("taken", {t["state"] for t in state["tasks"]})
 
     def test_the_same_name_keeps_its_code_and_the_page_never_shows_it(self):
@@ -137,18 +161,15 @@ class Play(unittest.TestCase):
         model = [sys.executable, "-c", f"print({report!r})"]
         name = "b" * 32
         self.finish(self.bot(name, "--run", shlex.join(model)))
+        self.game.pulse.now = lambda: {"known": True, "at": 1, "bots": [{"name": f"o{i}", "state": "taken", "task": "\U0001f3e0&" * 100} for i in range(20)]}
         for i in range(12):
             self.call("/bots", {"name": f"{i:x}".rjust(32, "c")})
         with OPEN(self.home + "/") as r:
             self.assertLess(len(r.read()) + len(str(r.headers)), 16384)
-        for path in ("/", "/state", f"/?bot={name}&brain=codex", "/play.js"):
+        for path in ("/", "/state", "/now", f"/?bot={name}&brain=codex&how=terminal", "/play.js"):
             self.assertLessEqual(len(self.call(path)[1].encode()), play.screen.ROOM, path)
-        seen, letters, path = [], [], "/state"
-        while path:
-            found = json.loads(self.call(path)[1])
-            seen += [m["n"] for m in found["moves"]]
-            letters += [m["letter"] for m in found["moves"] if m["long"]]
-            path = found["older"]
+        moves = self.moves()
+        seen, letters = [m["n"] for m in moves], [m["letter"] for m in moves if m["long"]]
         self.assertEqual(seen, list(range(seen[0], 0, -1)))
         self.assertGreater(len(letters), 30)
         text, part = "", 1
@@ -163,6 +184,38 @@ class Play(unittest.TestCase):
         found = self.call("/")[1]
         self.assertIn("&lt;script&gt;x", found)
         self.assertNotIn("<script>x", found)
+
+    def test_the_pulse_of_another_town(self):
+        hand = [{"job": "a", "title": "Старое", "state": "sent"}, {"job": "b", "title": "PR <7>", "state": "taken"}]
+        town = {"format": "fu-town/1", "bots": [{"name": "far", "hand": hand}, {"name": "calm", "hand": []}]}
+
+        class Town(BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(json.dumps(town).encode())
+
+            def log_message(self, *args):
+                pass
+
+        self.assertNotIn("FreeUnit Ops\n", self.call("/now")[1])
+        with HTTPServer(("127.0.0.1", 0), Town) as other, mock.patch.dict(os.environ, {"no_proxy": "127.0.0.1"}):
+            threading.Thread(target=other.serve_forever, daemon=True).start()
+            self.game.pulse = play.pulse.Pulse(f"http://127.0.0.1:{other.server_port}/")
+            self.assertIn("Свежих данных нет.", self.call("/now")[1])
+            self.game.pulse.look()
+            self.assertIn("far: делает «PR <7>»\ncalm: взятых заданий нет\n", self.call("/now")[1])
+            self.assertIn("«PR &lt;7&gt;»", self.call("/")[1])
+            town.update(format="fu-pulse/1", bots=[{"name": "far", "state": "free", "title": None}, {"name": "odd", "state": "?"}])
+            self.game.pulse.look()
+            self.assertIn("far: свободен\nodd: нет данных\n", self.call("/now")[1])
+            town["format"] = "something/2"
+            with mock.patch("sys.stderr"):
+                self.game.pulse.look()
+            self.assertIn("far: свободен", self.call("/now")[1], "the last answer stays for a while")
+            self.game.pulse.at -= play.pulse.OLD
+            self.assertIn("Свежих данных нет.", self.call("/now")[1])
+            other.shutdown()
 
     def test_bad_forms(self):
         self.assertEqual(self.call("/tasks", {"title": " "})[0], 422)
