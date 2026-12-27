@@ -108,10 +108,10 @@ class Look(unittest.TestCase):
 
     def test_a_server_with_and_without_the_module(self):
         base, path = self.program("echo 'unit version: 1.38.0'\necho '  --modulesdir DIR  set'\necho '   default: \"BASE\"'\n")
-        self.assertEqual(first.look_at(path), ("1.38.0", False))
+        self.assertEqual(first.look_at(path), ("1.38.0", []))
         open(os.path.join(base, "python3.13.unit.so"), "w").close()
-        self.assertEqual(first.look_at(path), ("1.38.0", True))
-        self.assertEqual(first.look_at(self.program("exit 1\n")[1]), ("", False))
+        self.assertEqual(first.look_at(path), ("1.38.0", ["python3"]))
+        self.assertEqual(first.look_at(self.program("exit 1\n")[1]), ("", []))
 
     def test_advice_for_each_system(self):
         def lines(**more):
@@ -167,7 +167,7 @@ class Talk(unittest.TestCase):
         """Type each answer when its question is there.  Return the exit status and all text."""
         pid, terminal = pty.fork()
         if pid == 0:
-            os.execve(sys.executable, [sys.executable, PROGRAM], self.env)
+            os.execve(sys.executable, [sys.executable, PROGRAM, "setup"], self.env)
         text, seen, end = "", 0, time.monotonic() + 60
         try:
             while time.monotonic() < end:

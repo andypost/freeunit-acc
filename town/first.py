@@ -1,6 +1,6 @@
 """The first run of the town: look at this machine, ask what is missing, start.
 
-  unitctl town          check, a few questions, then `up`
+  unitctl town setup    check, two questions, then `up`
   unitctl town check    only look; nothing is changed
 
 Plain lines without colours or pictures, so that a screen reader and a bot read the same.
@@ -19,6 +19,8 @@ import sys
 import urllib.error
 import urllib.parse
 import urllib.request
+
+import sites
 
 RELEASE = "1.37.3"                      # the FreeUnit whose packages the advice names
 RELEASES = "https://github.com/freeunitorg/freeunit/releases"
@@ -48,20 +50,21 @@ def machine():
             "codename": release.get("VERSION_CODENAME", ""), "processor": platform.machine()}
 
 
-def advice(m):
+def advice(m, php=False):
     """(commands that install FreeUnit with its Python module here, what to say when there are none)."""
     if m["system"] == "mac":
         if not shutil.which("brew"):
             return [], ["Install Homebrew first, see https://brew.sh"]
         return ["brew tap freeunitorg/unit https://github.com/freeunitorg/homebrew-unit",
-                "brew install freeunitorg/unit/unit freeunitorg/unit/unit-python3"], []
+                "brew install freeunitorg/unit/unit freeunitorg/unit/unit-python3" + (" freeunitorg/unit/unit-php" if php else "")], []
     if m["codename"] == "trixie" and m["processor"] == "x86_64":
-        files = [f"{name}_{RELEASE}-1.trixie_amd64.deb" for name in ("freeunit", "freeunit-python3.13")]
+        files = [f"{name}_{RELEASE}-1.trixie_amd64.deb" for name in ("freeunit", "freeunit-python3.13", *(["freeunit-php8.4"] if php else []))]
+        more = "".join(f" php8.4-{name}" for name in ("cli", "curl", "gd", "intl", "mbstring", "sqlite3", "xml", "zip")) if php else ""
         return ["cd /tmp", "sudo apt-get install -y curl",
                 *(f"curl -fLO {RELEASES}/download/{RELEASE}/{file}" for file in files),
-                "sudo apt-get install -y " + " ".join("./" + file for file in files)], []
+                "sudo apt-get install -y " + " ".join("./" + file for file in files) + more], []
     text = [f"Look for a package for {m['title']}, {m['processor']}: {RELEASES}",
-            f"or build it with its Python module: {SOURCE}"]
+            f"or build it with its modules: {SOURCE}"]
     if m["wsl"]:
         text += ["or use Debian 13, which has packages. In PowerShell: wsl --install -d Debian"]
     return [], text
@@ -73,7 +76,7 @@ def find_unitd():
 
 
 def look_at(program):
-    """(version, whether it has a Python 3 module).  The version is "" when the program does not run."""
+    """(version, which of python3 and php it has as a module).  The version is "" when the program does not run."""
     def said(option):
         try:
             done = subprocess.run([program, option], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
@@ -83,46 +86,68 @@ def look_at(program):
         return done.stdout
     version = re.search(r"version: *(\S+)", said("--version"))
     folder = re.search(r"--modulesdir DIR.*?default: \"(.*?)\"", said("--help"), re.S)
-    return version[1] if version else "", bool(folder and glob.glob(os.path.join(glob.escape(folder[1]), "python3*.unit.so")))
+    return version[1] if version else "", [name for name in ("python3", "php") if folder and
+                                           glob.glob(os.path.join(glob.escape(folder[1]), name + "*.unit.so"))]
 
 
-def check(m):
-    """Print what is there.  Return whether the town can start."""
+def check(m, php=False):
+    """Print what is there.  Return whether the town can start, with php also a site in it."""
     print(f"system   {m['title']}, {m['processor']}")
     print(f"python   {platform.python_version()}")
+    need = ["python3", "php"] if php else ["python3"]
     if os.environ.get("UNITCTL_CONTROL_SOCKET"):
         # `up` asks that server itself.
         print(f"unitd    the running one at {os.environ['UNITCTL_CONTROL_SOCKET']}")
         good = True
     else:
         program = find_unitd()
-        version, module = look_at(program) if program else ("", False)
+        version, modules = look_at(program) if program else ("", [])
         if not program:
             print("unitd    MISSING: FreeUnit is not installed")
         elif not version:
             print(f"unitd    BROKEN: {program} does not start")
-        elif not module:
-            print(f"unitd    {version}, {program}\nmodule   MISSING: FreeUnit has no Python 3 module")
         else:
-            print(f"unitd    {version}, {program}\nmodule   Python 3")
-        good = bool(version and module)
-    agents = [name for name in AGENTS if shutil.which(name)]
-    print("agents   " + (", ".join(agents) or "none found; the town runs without one, a bot of yours needs one"))
+            print(f"unitd    {version}, {program}")
+            for name in need:
+                print(f"module   {name}" + ("" if name in modules else " MISSING in FreeUnit"))
+        good = bool(version) and set(need) <= set(modules)
+    if php:
+        problem = sites.php_problem()
+        print(f"php      {'MISSING: ' + problem if problem else 'good for a site'}")
+        good = good and not problem
+    else:
+        agents = [name for name in AGENTS if shutil.which(name)]
+        print("agents   " + (", ".join(agents) or "none found; the town runs without one, a bot of yours needs one"))
     if not good:
-        commands, text = advice(m)
-        print("\nThe town needs FreeUnit with its Python module." + (" These commands install it:" if commands else "") + "\n")
+        commands, text = advice(m, php)
+        print(f"\nThis needs FreeUnit with {'its Python and PHP modules, and PHP' if php else 'its Python module'}."
+              + (" These commands install it:" if commands else "") + "\n")
         print("\n".join("  " + line for line in commands or text))
     return good
 
 
-def install(m):
+def install(m, php=False):
     """Run the commands that `check` printed, after a yes."""
-    commands, _ = advice(m)
+    commands, _ = advice(m, php)
     if not commands or os.geteuid() == 0 or not sys.stdin.isatty():
         return False
     if input("\nRun them now? You may be asked for your password. [y/N]: ").strip().lower() not in ("y", "yes"):
         return False
     return subprocess.run(["sh", "-ec", "\n".join(commands)]).returncode == 0
+
+
+def ready(m, php=False):
+    """Check, install what is missing after a yes, and check again."""
+    try:
+        good = check(m, php)
+        if not good and install(m, php):
+            print("\nInstalled. Looking again.\n")
+            good = check(m, php)
+    except (KeyboardInterrupt, EOFError):
+        good = False
+    if not good:
+        print("\nWhen it is there, run the same command again.")
+    return good
 
 
 # ---------- questions ----------
@@ -237,15 +262,7 @@ def setup(folder, free, program):
 
     m = machine()
     print("The FreeUnit town on this machine\n")
-    try:
-        good = check(m)
-        if not good and install(m):
-            print("\nInstalled. Looking again.\n")
-            good = check(m)
-    except (KeyboardInterrupt, EOFError):
-        good = False
-    if not good:
-        print("\nWhen FreeUnit is there, run 'unitctl town' again.")
+    if not ready(m):
         return 1
     if os.geteuid() == 0:
         print("\nRun this as your ordinary user, not as root: the town needs no root."

@@ -1,28 +1,43 @@
 # The town on your machine
 
-`unitctl town` starts the services of the FreeUnit town on 127.0.0.1 and runs
-their commands. It needs Python 3.9 and a FreeUnit with its Python module.
-
-**The first run** needs only `unitctl` (freeunitorg/unitctl):
+A town of your own, only on this computer. With `unitctl` (freeunitorg/unitctl):
 
 ```sh
-unitctl town
+unitctl town                      # the screen of a player, in the browser
+unitctl town site add drupal      # a site of your own, or: site add wordpress
 ```
 
-It downloads this repository after a yes, looks at the machine and, when
-FreeUnit or its Python module is missing, shows the commands that install it
-there and runs them after a yes. It takes two free ports by itself. Then it
-asks for the name of a first bot and, for those who were invited, the code of
-the public town. The code is checked with that town
-and kept in `~/.config/fu-desk/code`, where `desk/step.py` reads it.
+The first command downloads this repository after a yes and opens the screen of
+[../play](../play/), which needs only Python 3.9. When the screen is open
+already, it is shown again.
+
+**Sites.** `site add KIND [NAME]` looks for what is missing, shows the commands
+that install it and runs them after a yes. Then it downloads Drupal or
+WordPress in a version fixed in `sites.py` with its hash, installs it with
+SQLite, so without a database server, and prints the address and the password.
+`site` lists the sites and `site remove NAME` takes one out; its files stay.
+They run in the town's own FreeUnit, with no process while nobody looks and two
+at most. Updates are the owner's: WordPress makes small ones itself, Drupal
+only says that there is one.
+
+**A desk on FreeUnit** for bots: `unitctl town setup` asks for the name of a
+first bot and, for those who were invited, the code of the public town. The
+code is checked with that town and kept in `~/.config/fu-desk/code`, where
+`desk/step.py` reads it. `site add` starts this desk too.
+
 `unitctl town check` only looks and changes nothing.
 
-| System | FreeUnit with Python |
+| System | FreeUnit with Python and PHP |
 |---|---|
-| Debian 13, x86_64 | two packages of the release |
-| macOS | Homebrew: `freeunitorg/unit/unit` and `unit-python3` |
-| Windows | in WSL: `wsl --install -d Debian` in PowerShell, then as Debian 13 |
+| Debian 13, x86_64 | packages of the release |
+| macOS | Homebrew: `freeunitorg/unit/unit`, `unit-python3`, `unit-php`. Not tested yet |
+| Windows | in WSL: `wsl --install -d Debian` in PowerShell, then as Debian 13. Not tested yet |
 | other Linux | a package of the release page, or a build |
+
+**Several towns.** A town is a folder. `--dir FOLDER` before the command, or
+`FU_TOWN_DIR`, names another one, with its own bots, sites and FreeUnit; give
+its first `up` another `--port`. Copy the folder while the town is down to keep
+a copy.
 
 From a clone of this repository, without the download:
 
@@ -40,7 +55,9 @@ unitctl town down
 
 | Command | What it runs |
 |---|---|
-| nothing, `check` | `first.py`: the first run, or only its look at the machine |
+| nothing, `play ...` | `play/play.py`, when it is there: the screen of a player |
+| `setup`, `check` | `first.py`: the first start of the desk, or only its look at the machine |
+| `site ...` | `sites.py`: Drupal and WordPress |
 | `up`, `down`, `status` | the services themselves |
 | `bot ...` | `control-bot`: invite, list and remove bots |
 | `desk ...` | `town-desk`: letters, jobs, codes |

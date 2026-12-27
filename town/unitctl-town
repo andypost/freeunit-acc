@@ -4,8 +4,9 @@
 `unitctl town ...` runs this file when it is in PATH (a link is enough).  It also
 works alone, as `unitctl-town ...`.
 
-  (no command)         the first run: check this machine, a few questions, then `up`;
-                       later it starts the town again, or shows what runs
+  (no command)         opens the screen of a player, as `play`; needs only Python
+  setup                a desk on FreeUnit: check this machine, two questions, then `up`;
+                       later it starts that town again, or shows what runs
   check                what this machine has and what is missing; changes nothing
   up [--dir DIR] [--port N] [--user NAME] [--unitd FILE] [--inbox FILE]
                        start the desk, and /friends/ when this repository has it
@@ -17,6 +18,8 @@ works alone, as `unitctl-town ...`.
   worker NAME [ARGUMENTS]
                        a bot that takes tasks from the desk and sends reports (play/bot.py);
                        invite NAME first
+  play [ARGUMENTS]     the screen of a player (play/play.py); it needs no FreeUnit
+  site                 the sites of this town; `site add drupal`, `site add wordpress`, `site remove NAME`
   step KIND [TEXT]     tell the desk what an agent does now
 
 `up` starts its own unitd.  With `unitctl -s ADDRESS town up` it uses the running
@@ -39,11 +42,15 @@ import socket
 import subprocess
 import sys
 import time
+import webbrowser
 
 import first                            # beside this file, also when a link was called
+import sites
 
 REPOSITORY = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 PORT = 8214
+PLAY_PORT = 8230                        # of play/play.py
+CONTROL = sys.modules[__name__]
 SOCKET_MAX = 100                        # a path of a unix socket has about 107 bytes, on macOS 103
 WAIT = 15                               # seconds that a start or a stop may take
 FIRST = {"jobs.json": {"rules": "", "bots": {}}, "tasks.json": {"tasks": []}, "state.json": {}}
@@ -144,9 +151,9 @@ class Town:
 
 # ---------- commands ----------
 
-def page(port, path):
+def page(port, path, timeout=10):
     """The status of a page of a service, 0 when nobody answers."""
-    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
     try:
         connection.request("GET", path)
         return connection.getresponse().status
@@ -230,7 +237,7 @@ def up(town, a):
     town.settings = settings
     if len(os.fsencode(settings["socket"])) > SOCKET_MAX:
         die(f"{settings['socket']} is too long for a socket, choose a shorter --dir")
-    for _, _, _, port in town.services().values():
+    for port in [s[3] for s in town.services().values()] + [s["port"] for s in settings.get("sites", {}).values()]:
         if not free(port):
             die(f"something listens on 127.0.0.1:{port}, choose another --port")
 
@@ -252,6 +259,8 @@ def up(town, a):
             put(settings["socket"], f"/config/listeners/127.0.0.1:{port}", {"pass": f"applications/{name}"})
             if (code := page(port, path)) != 200:
                 raise RuntimeError(f"http://127.0.0.1:{port}{path} answers {code or 'nothing'}, see the log of unitd")
+        for name in settings.get("sites", {}):
+            sites.Sites(town, CONTROL).start(name)
     except (RuntimeError, OSError) as why:
         take_away(town)
         die(f"{why}; everything was taken back")
@@ -318,7 +327,44 @@ def status(town):
         good = good and code == 200
         state = "up" if code == 200 else f"answers {code}" if code else "down"
         print(f"{name.removeprefix('town-'):8} {state}, http://127.0.0.1:{port}{path}")
+    sites.Sites(town, CONTROL).show()
     return 0 if good else 1
+
+
+def play(args):
+    """The screen of a player.  When it is open already, show it again."""
+    address = f"http://127.0.0.1:{PLAY_PORT}/"
+    if not args and page(PLAY_PORT, "/now", 2) == 200:
+        print(f"The town is open already: {address}")
+        webbrowser.open(address)
+        return 0
+    program = os.path.join(REPOSITORY, "play", "play.py")
+    if not os.path.exists(program):
+        die("this repository has no play/play.py")
+    os.execv(sys.executable, [sys.executable, program, *args])
+
+
+def site(town, words, parser):
+    if not words:
+        if not town.settings.get("sites"):
+            print("no sites yet: unitctl town site add drupal, or wordpress")
+        return sites.Sites(town, CONTROL).show()
+    if words[0] == "add" and len(words) in (2, 3) and words[1] in sites.KINDS:
+        if os.geteuid() == 0 or town.settings.get("user") or os.environ.get("UNITCTL_CONTROL_SOCKET") or not town.settings.get("own", True):
+            die("a site needs a town of an ordinary user with its own unitd, not of root and not in a shared one")
+        # All that can be missing is found before the long download.
+        if not first.ready(first.machine(), php=True):
+            return 1
+        if not (town.settings and answers(town.settings["socket"])):
+            if up(town, parser.parse_args(["up", *([] if town.settings else ["--port", str(first.two_free(free, PORT))])])):
+                return 1
+            print()
+        return sites.Sites(town, CONTROL).add(words[1], (words[2:] or words[1:2])[0])
+    if words[0] == "remove" and len(words) == 2:
+        if not answers(town.made().settings["socket"]):
+            die("the town is down, run 'up' first")
+        return sites.Sites(town, CONTROL).remove(words[1])
+    parser.error("use: site | site add drupal|wordpress [NAME] | site remove NAME")
 
 
 def code_file(town, name):
@@ -352,7 +398,9 @@ def main(args):
     parser.add_argument("--dir", default=os.environ.get("FU_TOWN_DIR") or os.path.expanduser("~/.local/share/fu-town"), help=argparse.SUPPRESS)
     commands = parser.add_subparsers(dest="command", metavar="COMMAND")
     commands.add_parser("check")
-    for name in ("up", "down", "status"):
+    commands.add_parser("site").add_argument("words", nargs="*")
+    commands.add_parser("play", add_help=False)
+    for name in ("setup", "up", "down", "status"):
         one = commands.add_parser(name)
         one.add_argument("--dir", default=argparse.SUPPRESS, help="the folder of the town")
         if name == "up":
@@ -376,11 +424,18 @@ def main(args):
         if a.command in ("step", "worker"):
             os.environ.setdefault("FU_DESK_URL", f"http://127.0.0.1:{town.settings['port']}/control/bot/desk")
         run(town, *words[a.command], rest)
+    if a.command in (None, "play"):
+        return play(rest)
     if rest:
         parser.error(f"unknown: {' '.join(rest)}")
-    if a.command in (None, "check"):
-        if a.command:
-            return 0 if first.check(first.machine()) else 1
+    if a.command == "check":
+        return 0 if first.check(first.machine()) else 1
+    if a.command == "site":
+        try:
+            return site(town, a.words, parser)
+        except sites.Failed as why:
+            die(why)
+    if a.command == "setup":
         if town.settings and answers(town.settings["socket"]):
             return status(town)
         if town.settings:               # not the first run: start it as it was
