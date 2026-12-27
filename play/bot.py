@@ -134,7 +134,7 @@ def think(desk, command, task, minutes):
         out.seek(0)
         report = plain(out.read().decode(errors="replace"))
     if status or not report:
-        raise Refused(f"программа {command[0]} не ответила (код {status}). Вы вошли в ней в свой аккаунт?")
+        raise Refused(f"программа {command[0]} не ответила (код {status}). Проверьте в ней вход и модель.")
     return report[:REPORT_MAX]
 
 

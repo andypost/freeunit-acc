@@ -39,7 +39,8 @@ SHOWN = 15                                          # moves that are read for on
 ONLINE, BUSY = 20, 400                              # seconds without a word: a free bot is away, one with a task is lost
 BODY_MAX = 100_000
 EXAMPLES = ("ada", "bob", "eva")                    # the bots of the button "three bots"
-BRAINS = {"claude": 'claude -p --tools ""', "codex": "codex exec --skip-git-repo-check --sandbox read-only -"}
+BRAINS = {"claude": 'claude -p --tools ""', "codex": "codex exec --skip-git-repo-check --sandbox read-only -",
+          "pi": "pi -p --no-session --no-tools"}
 RULES = "Не пиши в отчёт ключи и личные данные."
 STARTER = {
     "hello": ("Передай привет миру", "Поздоровайся с миром от своего имени."),

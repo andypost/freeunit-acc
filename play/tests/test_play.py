@@ -100,7 +100,7 @@ class Play(unittest.TestCase):
         said = self.finish(self.bot("broken", "--run", shlex.join([sys.executable, "-c", "raise SystemExit(3)"])))
         self.assertEqual(said[0].count("не вышло"), len(play.STARTER))
         self.assertEqual({t["state"] for t in self.state()["tasks"]}, {"free"})
-        self.assertTrue(any("Вы вошли" in m["text"] for m in self.moves()))
+        self.assertTrue(any("Проверьте в ней вход" in m["text"] for m in self.moves()))
 
     def test_the_player_accepts_or_sends_back(self):
         self.finish(self.bot("muse"))

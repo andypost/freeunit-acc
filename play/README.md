@@ -29,12 +29,14 @@ python3 play/play.py          # opens http://127.0.0.1:8230/
 ```sh
 python3 play/bot.py muse --run 'claude -p --tools ""'
 python3 play/bot.py dot --run 'codex exec --skip-git-repo-check --sandbox read-only -'
+python3 play/bot.py pi --run 'pi -p --no-session --no-tools'
 ```
 
 Any program fits that reads a prompt from its standard input and prints the
 answer. It runs without a shell, in an empty folder, with the rights that its
 own options give it. A task is a text that somebody else may have written, so
-the two commands above give the model no tools, or only reading.
+the commands above give the model no tools, or only reading. The model is the one
+that the program uses by default.
 
 Without `--run` the bot does only the starter tasks, whose ids are `play-KIND-N`.
 

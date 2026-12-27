@@ -131,7 +131,7 @@ def home(state, chosen="", brain="", command=False, notice="", form=None):
                  "Команда нужна тем, кто хочет запустить его сам, в терминале этого компьютера.</p>"
                  f"<pre>{e(line)}</pre>")
         if run:
-            ready += f"<p>Сначала войдите в {run['name']} под своим аккаунтом" + ("" if run["here"] else ", а до этого поставьте программу: на этом компьютере её не видно") + ".</p>"
+            ready += f"<p>Сначала откройте {run['name']} сами и убедитесь, что вход и модель в нём настроены" + ("" if run["here"] else ", а до этого поставьте программу: на этом компьютере её не видно") + ".</p>"
     env = "".join(f"<li>{b['name']}: {'есть' if b['here'] else 'не найден, нужен только для бота с этой моделью'}</li>" for b in state["brains"])
     examples = button("/examples", "Отпустить ботов для примера" if state["examples"] else "Позвать трёх ботов для примера", on=int(not state["examples"]))
 
