@@ -77,6 +77,11 @@ class Walk(unittest.TestCase):
         self.assertEqual(status, 303)
         self.assertIn("release 1.37.4, commit f1845d77", self.owner("list"))
         self.assertIn("not offered: walk-build, needs build", self.owner("jobs"))
+        self.assertNotIn("Your other pages", self.ask(desk.HOME, cookie)[2])     # nothing under it
+        self.owner("ask", "1", "Which line?")
+        self.assertIn('<a href="#letter1">A question on letter 1 waits', self.ask(desk.HOME, cookie)[2])
+        self.ask(desk.HOME + "/letter", cookie, {"letter": "1", "report": "The patch line."})
+        self.assertNotIn("waits for your answer", self.ask(desk.HOME, cookie)[2])
         self.owner("tag", "1", "1.37.4", "d941353f")
         self.owner("accept", "1", "checked")
         with open(desk.BUS, encoding="utf-8") as f:

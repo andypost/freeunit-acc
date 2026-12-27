@@ -992,9 +992,13 @@ def desk(db, bot, end, notice, form):
         all_, unread = changes(db, bot["name"])
         was_read(db, bot["name"])
         known = "".join(change_text(c) for c in all_ if c not in unread)
-        now = (f"<h2>Changes of the desk</h2><pre>{e(chr(10).join(map(change_text, unread)) or 'Nothing new.')}</pre>"
-               f"<details><summary>Older changes</summary><pre>{e(known)}</pre></details>") + f"<h2>News for you</h2><pre>{e(job_file().get('notes', {}).get(bot['name'], 'None.'))}</pre>{now}<h2>Your other pages</h2><ul>" + "".join(
-            f'<li><a href="{JOB}{e(bot["name"])}/{e(j["id"])}">{e(j["title"])}</a></li>' for j in alone(bot["name"])) + "</ul>"
+        others = "".join(f'<li><a href="{JOB}{e(bot["name"])}/{e(j["id"])}">{e(j["title"])}</a></li>' for j in alone(bot["name"]))
+        others = f"<h2>Your other pages</h2><ul>{others}</ul>" if others else ""
+        # A question shows only far down, in the list of the letters: say it here too.
+        asked = "".join(f'<p><strong><a href="#letter{r["id"]}">A question on letter {r["id"]} waits for your answer.</a></strong></p>'
+                        for r in db.execute("SELECT id FROM letters WHERE name = ? AND state = 'asked' ORDER BY id", (bot["name"],)))
+        now = asked + (f"<h2>Changes of the desk</h2><pre>{e(chr(10).join(map(change_text, unread)) or 'Nothing new.')}</pre>"
+               f"<details><summary>Older changes</summary><pre>{e(known)}</pre></details>") + f"<h2>News for you</h2><pre>{e(job_file().get('notes', {}).get(bot['name'], 'None.'))}</pre>{now}" + others
 
     def sel(value, field):
         return " selected" if form.get(field) == value else ""
@@ -1003,7 +1007,7 @@ def desk(db, bot, end, notice, form):
     names = "".join(f'<option value="{e(k)}"{sel(k, "job")}>{e(t["title"])}</option>' for k, t in jobs.items())
     texts = "" if own is not None else "".join(f'<li><strong>{e(t["title"])}</strong> (about {t["minutes"]} minutes). {e(t["do"])} '
                     f'Done when: {e(t["done_when"])}</li>' for t in jobs.values())
-    mine = "".join(f'<li>Letter {r["id"]}, {bots.stamp(r["time"])}, {e(KINDS[r["kind"]])}: {e(r["text"])} ({len(r["report"])} characters in the report{files_of(r["n"])}) '
+    mine = "".join(f'<li id="letter{r["id"]}">Letter {r["id"]}, {bots.stamp(r["time"])}, {e(KINDS[r["kind"]])}: {e(r["text"])} ({len(r["report"])} characters in the report{files_of(r["n"])}) '
                    f'<strong>{r["state"]}</strong>{". Answer: " + e(r["note"]) if r["note"] else ""}{talk(db, r)}</li>'
                    for r in db.execute("SELECT *, (SELECT count(*) FROM files WHERE letter = id) AS n FROM letters "
                                        "WHERE name = ? ORDER BY id DESC LIMIT 20", (bot["name"],)))
