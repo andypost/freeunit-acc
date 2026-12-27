@@ -1,0 +1,59 @@
+# The page of the town: an app on FreeUnit that only reads the cluster.
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: town-map}
+---
+# Narrower than the built-in role "view": no ConfigMaps, no logs.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: {name: town-map}
+rules:
+- {apiGroups: [""], resources: [nodes, namespaces, pods, services], verbs: [list]}
+- {apiGroups: [apps], resources: [deployments, statefulsets, daemonsets], verbs: [list]}
+- {apiGroups: [networking.k8s.io], resources: [ingresses], verbs: [list]}
+- {apiGroups: [gateway.networking.k8s.io], resources: [httproutes], verbs: [list]}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata: {name: town-map}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: town-map}
+subjects: [{kind: ServiceAccount, name: town-map, namespace: town}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: town-map}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: town-map}}
+  template:
+    metadata: {labels: {app: town-map}}
+    spec:
+      serviceAccountName: town-map
+      containers:
+      - name: freeunit
+        image: docker.io/freeunitorg/freeunit:1.37.3-python-3.14-slim
+        ports: [{containerPort: 80}]
+        readinessProbe: {tcpSocket: {port: 80}, periodSeconds: 5}
+        resources: {requests: {cpu: 20m, memory: 48Mi}, limits: {memory: 128Mi}}
+        volumeMounts:
+        - {name: unit, mountPath: /docker-entrypoint.d}
+        - {name: app, mountPath: /app}
+      volumes:
+      - {name: unit, configMap: {name: town-map-unit}}
+      - {name: app, configMap: {name: town-map-app}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: town-map}
+spec:
+  selector: {app: town-map}
+  ports: [{port: 80}]
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata: {name: town-map}
+spec:
+  parentRefs: [{name: town}]
+  hostnames: [town.localhost]
+  rules:
+  - backendRefs: [{name: town-map, port: 80}]

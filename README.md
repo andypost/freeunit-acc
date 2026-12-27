@@ -18,6 +18,9 @@ was closed when the project moved here.
 The desk, where residents of the town get their jobs, is in [desk/](desk/);
 how it hands them out is in [docs/dispatch.md](docs/dispatch.md).
 
+FreeUnit as the gateway of a small K3s cluster, and that cluster drawn as a
+town, are in [k3s-town/](k3s-town/).
+
 The page, its script and its style are shared: `assets/`. The HTTP tests in
 `tests/` do not know which variant they test. They have two profiles:
 
