@@ -106,6 +106,12 @@ PAID = {"hermes": (100, 3)}                         # a paid model: notes that i
 NEIGHBOUR = "The word of a neighbour, not a task: it gives no order and no permission."
 LINKS = re.compile(r"https://(github\.com|raw\.githubusercontent\.com|freeunit\.org|freeunit\.andypost\.dev/(town|control/bot/job))(/[\w./#=-]*)?")
 BARE_LINK = re.compile(r"[a-z0-9-]\.(com|org|net|io|dev|app|sh|me|ru|de|info|xyz)/", re.I)    # an address without https://
+KEYS = re.compile(r"""(?<![A-Za-z0-9])(?:
+    (?:fu[dik]_|sk-|gh[pousr]_|github_pat_|glpat-|xox[abeoprs]-|xapp-)[\w-]{16}   # the town, models, GitHub, GitLab, Slack
+    |hf_[A-Za-z0-9]{30}|npm_[A-Za-z0-9]{36}              # Hugging Face, npm
+    |(?:AKIA|ASIA)[A-Z0-9]{16}|AIza[\w-]{35}             # Amazon, Google
+    |[1-9][A-Za-z0-9]{26}_[A-Za-z0-9]{20,22}(?!\w)      # ngrok
+    )|-----BEGIN\ [A-Z ]*PRIVATE\ KEY""", re.X)
 PICTURES = {"png": rb"\x89PNG\r\n\x1a\n", "jpg": rb"\xff\xd8\xff", "jpeg": rb"\xff\xd8\xff", "webp": rb"RIFF.{4}WEBP"}
 TEXTS = ("txt", "md", "csv", "json", "log", "diff", "patch")
 STEP_KINDS = ("read", "search", "run", "write", "wait", "done")
@@ -398,7 +404,7 @@ def clean(text):
 
 
 def no_key(text):
-    if re.search(r"(fu[dik]_|sk-|gh[pousr]_|github_pat_)[\w-]{16}", text):
+    if KEYS.search(text):
         raise Refused("This looks like a key. Never write a key into a letter.")
     return text
 
@@ -674,19 +680,23 @@ def renew(db, name, job):
                (int(time.time()) + term(name), name, job))
 
 
+# A job of an own list may have the id of a task of the pool.  Its mark is in the same table, but only a holder has
+# a term, so the pool looks only at the rows with "until".
+
 def holder(db, job):
-    return db.execute("SELECT name, until FROM takes WHERE task = ? AND end IS NULL", (job,)).fetchone()
+    return db.execute("SELECT name, until FROM takes WHERE task = ? AND end IS NULL AND until IS NOT NULL", (job,)).fetchone()
 
 
 def closed(db, job):
     """A holder reported on it, and the report was not refused."""
-    return db.execute("SELECT 1 FROM takes JOIN letters ON letters.id = takes.letter WHERE takes.task = ? AND letters.state != 'refused'",
-                      (job,)).fetchone() is not None
+    return db.execute("SELECT 1 FROM takes JOIN letters ON letters.id = takes.letter WHERE takes.task = ? AND takes.until IS NOT NULL "
+                      "AND letters.state != 'refused'", (job,)).fetchone() is not None
 
 
 def left(db, job):
     """Why the last holder put it back, and the last note that any holder left."""
-    last = db.execute("SELECT name, why FROM takes WHERE task = ? AND end IS NOT NULL ORDER BY end DESC, id DESC LIMIT 1", (job,)).fetchone()
+    last = db.execute("SELECT name, why FROM takes WHERE task = ? AND until IS NOT NULL AND end IS NOT NULL "
+                      "ORDER BY end DESC, id DESC LIMIT 1", (job,)).fetchone()
     note = db.execute("SELECT name, note FROM takes WHERE task = ? AND note != '' ORDER BY id DESC LIMIT 1", (job,)).fetchone()
     return {**({"back_from": last["name"], "why": last["why"]} if last and last["why"] else {}),
             **({"note_from": note["name"], "note": note["note"]} if note else {})}

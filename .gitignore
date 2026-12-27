@@ -3,3 +3,15 @@
 /registry/private/
 state.json
 __pycache__/
+
+# Keys and records of a running town: they stay on the computer of its owner
+.env
+.env.*
+*.db
+*.db-shm
+*.db-wal
+*.key
+*.pem
+*.login
+hook.secret
+/codes/

@@ -1,0 +1,7 @@
+#!/bin/sh
+# Stops a commit that holds a secret.  Turn it on once: git config core.hooksPath .githooks
+if ! command -v gitleaks >/dev/null; then
+    echo "gitleaks is not installed, so nothing looks for secrets here. See docs/secrets.md" >&2
+    exit 1
+fi
+exec gitleaks git --staged --redact --no-banner --verbose

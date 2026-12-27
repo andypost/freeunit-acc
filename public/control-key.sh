@@ -17,11 +17,15 @@
 #
 # There is no other list of names: each name is one route, with the name in its
 # X-Control-User response header and the end in X-Control-Until.  One key without
-# an end always stays: it is the pattern for the next name.
+# an end always stays: it is the pattern for the next name.  "add" leaves out the
+# files that only the owner may read, see $owner_only.
 set -eu
 
 sock=${CONTROL_SOCK:-/run/control.unit.sock}
 url=http://localhost/config/routes
+
+# A new name does not get these addresses.
+owner_only='["/control/work.json"]'
 
 die() { echo "control-key: $1" >&2; exit 1; }
 api() { curl -sS --fail-with-body --unix-socket "$sock" "$@"; }
@@ -77,6 +81,7 @@ add)
     edit='(map(keyed) | index([true])) as $i
           | if $i == null then error("no route with a key to copy") else . end
           | .[:$i] + [.[$i] | .match.cookies.control_key = $key
+                            | .match.uri -= $owner_only
                             | .action.response_headers["X-Control-User"] = $n
                             | set_until] + .[$i:]'
     ;;
@@ -105,6 +110,7 @@ until=
 # The key goes through the environment and standard input, so it is not in the
 # list of processes.
 new=$(printf '%s' "$old" | key=$key jq --arg n "$name" --arg until "$until" \
+    --argjson owner_only "$owner_only" \
     "$defs"' env.key as $key | . as $old | '"$edit"'
              | if . == $old then empty
                elif any(.[]; keyed and until == null) then .

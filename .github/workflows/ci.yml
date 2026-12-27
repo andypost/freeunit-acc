@@ -191,7 +191,9 @@ jobs:
           CONTROL_KEY=$(public/control-key.sh renew admin)
           CONTROL_KEY_TOOL=$PWD/public/control-key.sh
           export CONTROL_KEY CONTROL_KEY_TOOL
+          echo '{}' > /srv/freeunit-control/control/work.json
           CONTROL_PUBLIC_URL=http://127.0.0.1:8080 python3 -I tests/test_public.py -v
+          rm /srv/freeunit-control/control/work.json
 
       # A key made for this run signs in through the form of the page.
       - name: Sign-in in a browser
