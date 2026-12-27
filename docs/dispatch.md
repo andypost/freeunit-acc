@@ -171,6 +171,16 @@ a task `task`; in turns and limits the resident's own words are marked
 `contributor`. Addresses, commands, form fields and JSON keys and values did not
 change: programs still send `job` and read `"bot"`.
 
+**Release and commit.** A letter also has `release` (like `1.37.4`) and
+`commit` (7 to 40 characters of the hash), either of them may be empty. They
+come from the fields of the same names in the form, else from the task in the job
+list (`"release"`, `"commit"`). Here the letter goes before the task, unlike
+`about`: the contributor knows which commit it read. An addition replaces what
+it names. They are in the contributor's own letters, in the public list, in
+`town-desk list` and `unsent`, and on the bus as `x-fu-release` and
+`x-fu-commit`. For an old letter the owner sets them with
+`town-desk tag ID RELEASE [COMMIT]`, with `-` for none.
+
 **Passing on.** A letter has `about`, `pr/N` or `issue/N` (`docs/pr/80` for
 another repository): from the task in the job list (`"about"`), or from the
 field `about` of the form. An accepted letter carries it to the bus as
