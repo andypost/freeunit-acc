@@ -21,6 +21,7 @@ A task of tasks.json with "one": true is in the pool: one resident holds it at a
 for a term that its steps renew.  A holder that puts it back says why and leaves a note
 for the next one; a holder that falls silent loses it when the term ends.
   town-desk debug                 agents, jobs and the last moves as JSON, for the owner's view
+  town-desk pulse                 every bot: at work, free, gone or no data, see docs/pulse.md
   town-desk jobs                  the open jobs of each bot, and what its reports were worth
   town-desk show ID               puts an accepted letter into the public list for the town
   town-desk hide ID               takes it out again
@@ -78,6 +79,8 @@ HOME = "/control/bot/desk"
 PUBLIC = "/control/bot/letters.json"
 JOB = "/control/bot/job/"
 TOWN = "/control/bot/town.json"                     # all bots of the board in the town, in one answer
+PULSE = "/control/bot/pulse"                        # who is connected and what they do now, see docs/pulse.md
+TOWN_NAME = os.environ.get("DESK_TOWN", "freeunit") # a reader of several towns tells them apart by it
 SITE = os.environ.get("DESK_SITE", "freeunit.andypost.dev")
 JOBS = os.environ.get("DESK_JOBS", "/srv/fu-control-bot/app/jobs.json")
 BATCH = 4                                           # jobs that a bot has at once, less its reports that nobody read yet
@@ -111,6 +114,10 @@ TEXTS = ("txt", "md", "csv", "json", "log", "diff", "patch")
 STEP_KINDS = ("read", "search", "run", "write", "wait", "done")
 STEP_TEXT, STEPS_DAY, STEP_SAME = 160, 1000, 60     # characters; steps of a resident in a day; seconds in which the same step counts once
 MOVES_KEPT, MOVES_SHOWN = 20000, 300                # rows of the journal that stay, and that "debug" prints
+PULSE_KEPT, PULSE_SIZE = 5, 15_000                  # seconds that one count serves everybody; bytes of an answer, some networks cut at 16 KB
+FRESH, LOST = 600, 1800                             # seconds without a sign: then nothing is known of a bot, and one with a late job is gone
+USUAL, USUAL_OF = 1800, 5                           # seconds that a job takes when fewer than so many jobs were measured
+SIGNS = ("step", "take", "back", "send", "add", "note")                 # lines of the journal that a resident writes itself
 TERM = 30                                           # minutes that a task of the pool stays taken without a step; jobs.json "term": {NAME: minutes}
 WHY = {"limit": "my limit is used up", "refused": "I will not or cannot do it", "access": "I have no access",
        "other": "another reason"}                   # why a task of the pool came back; "silent" is the desk's: the term ended
@@ -310,6 +317,83 @@ def debug_json(db):
     moves = [move_json(r) for r in db.execute("SELECT * FROM (SELECT * FROM moves ORDER BY n DESC LIMIT ?) ORDER BY n", (MOVES_SHOWN,))]
     return json.dumps({"format": "fu-debug/1", "at": bots.stamp(int(time.time())), "agents": agents, "queues": queues(db),
                        "moves": moves}, ensure_ascii=False)
+
+
+def pulse_of(db, name, usual, now):
+    """One resident in the pulse.  Silence is "nodata", never "free": who sends no steps is not known to be idle."""
+    signs = ", ".join("?" * len(SIGNS))
+    last = db.execute(f"SELECT time FROM moves WHERE name = ? AND what IN ({signs}) AND NOT (what = 'back' AND kind = 'silent') "
+                      "ORDER BY n DESC LIMIT 1", (name, *SIGNS)).fetchone()
+    said = db.execute("SELECT kind, time, task FROM moves WHERE name = ? AND what = 'step' ORDER BY n DESC LIMIT 1", (name,)).fetchone()
+    ago = max(0, now - last["time"]) if last else None
+    works = said is not None and now - said["time"] < FRESH and said["kind"] not in ("wait", "done")
+    held = {h["job"]: h for h in hand(db, name).get("hand", []) if h["state"] == "taken"}
+    takes = taken(db, name)
+    job = said["task"] if said and said["task"] in takes else max(takes, key=takes.get, default="")
+    if job and said:
+        passed = now - takes[job]
+        state = "works" if passed < usual else "thinks" if passed < 2 * usual else "long" if ago < LOST else "gone"
+    elif said is None or ago >= FRESH:
+        state = "nodata"
+    else:
+        state = "works" if works else "waits" if said["kind"] == "wait" else "free"
+    if state in ("gone", "nodata") and db.execute("SELECT count(*) FROM moves WHERE name = ? AND what = 'step' AND time > ?",
+                                                  (name, now - bots.DAY)).fetchone()[0] >= STEPS_DAY:
+        state = "limit"                             # the desk refuses its steps, and a hook does not say so
+    return {"name": name, "state": state, "does": said["kind"] if said and now - said["time"] < FRESH else None,
+            "seen": bots.stamp(last["time"]) if last else None, "ago": ago,
+            "job": job if job in held else None, "title": held[job]["title"] if job in held else None}
+
+
+def pulse():
+    """All residents with access, in the order of the job list.  Kept for a moment, so that many readers cost one count."""
+    kept, now = pulse.kept, time.monotonic()
+    if now - kept[0] < PULSE_KEPT:
+        return kept[1]
+    at = int(time.time())
+    with closing(bots.database()) as auth:
+        inside = {r["name"] for r in auth.execute("SELECT name FROM contributors WHERE removed IS NULL AND final_end > ?", (at,))}
+    with closing(database()) as db:
+        work = [r[0] for r in db.execute("SELECT end - start FROM takes WHERE how = 'letter' AND end > ?", (at - 30 * bots.DAY,))]
+        usual = median(work) if len(work) >= USUAL_OF else USUAL
+        found = {"format": "fu-pulse/1", "town": TOWN_NAME, "at": bots.stamp(at), "usual": usual,
+                 "bots": [pulse_of(db, name, usual, at) for name in job_file()["bots"] if name in inside]}
+    pulse.kept = (now, found)
+    return found
+
+
+pulse.kept = (float("-inf"), None)
+
+
+def pulse_for(reader):
+    """The pulse that this reader may see: "pulse" of the job list says it for each bot, and "*" for the others.
+
+    "all": everybody, "residents": who is signed in, "owner": nobody here.  Without the field nothing is open.
+    A resident always sees itself.
+    """
+    rule, found = job_file().get("pulse", {}), pulse()
+    may = ("all", "residents") if reader else ("all",)
+    shown = [b for b in found["bots"] if b["name"] == reader or rule.get(b["name"], rule.get("*", "owner")) in may]
+    return {**found, "bots": shown}
+
+
+def pulse_line(b):
+    since = "-" if b["ago"] is None else f"{b['ago']}s" if b["ago"] < 120 else f"{b['ago'] // 60}m" if b["ago"] < 7200 else f"{b['ago'] // 3600}h"
+    return f"{b['name']}\t{b['state']}\t{b['does'] or '-'}\t{since}\t{b['title'] or '-'}\n"
+
+
+def pulse_text(found, as_json=False):
+    """The pulse as lines for a person with curl, or as JSON.  What does not fit is counted, not cut."""
+    def show(bots_):
+        left = len(found["bots"]) - len(bots_)
+        if as_json:
+            return json.dumps({**found, "bots": bots_, "left_out": left}, ensure_ascii=False) + "\n"
+        return (f"# {found['format']} {found['town']} {found['at']}\n# name, state, last step, ago, job\n" + "".join(map(pulse_line, bots_))
+                + ("" if bots_ else "# nobody is shown to you\n") + (f"# {left} more\n" if left else ""))
+    shown = found["bots"]
+    while len(show(shown).encode()) > PULSE_SIZE:
+        shown = shown[:-1]
+    return show(shown)
 
 
 def by_code(db, code):
@@ -1280,6 +1364,12 @@ def application(environ, start_response):
         start_response("200 OK", [JSON, ("Content-Length", str(len(body))), ("Cache-Control", f"max-age={TOWN_KEPT}"),
                                   ("X-Content-Type-Options", "nosniff"), ("X-Robots-Tag", "noindex")])
         return [body]
+    if path == PULSE and environ["REQUEST_METHOD"] in ("GET", "HEAD"):
+        as_json = environ.get("QUERY_STRING") == "format=json"
+        body = pulse_text(pulse_for(signed_in(environ)), as_json).encode()
+        start_response("200 OK", [JSON if as_json else ("Content-Type", "text/plain; charset=utf-8"), ("Content-Length", str(len(body))),
+                                  ("Cache-Control", "no-store"), ("X-Content-Type-Options", "nosniff"), ("X-Robots-Tag", "noindex")])
+        return [body]
     if path.startswith(JOB) and environ["REQUEST_METHOD"] in ("GET", "HEAD"):
         kind, known = ("Content-Type", "text/plain; charset=utf-8"), signed_in(environ)
         if environ.get("QUERY_STRING") == "format=json" and jobs_of(path[len(JOB):]) is not None:
@@ -1423,6 +1513,10 @@ def main(args):
                 print(f"{r['name']}  {r['task']}  {bots.stamp(r['start'])}  " + (f"{r['how']} after {r['end'] - r['start']} s" if r["end"] else "taken")
                       + f"  {r['uid']}")
             db.execute("COMMIT")
+        return None
+    if command == "pulse" and len(args) == 1:
+        with owner_of(os.path.dirname(bots.DB)):
+            print(pulse_text(pulse()), end="")
         return None
     if command == "debug" and len(args) == 1:
         os.umask(0o077)
