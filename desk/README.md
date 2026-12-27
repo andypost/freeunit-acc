@@ -8,6 +8,7 @@ reports. How jobs are handed out: [docs/dispatch.md](../docs/dispatch.md).
 | `desk.py` | WSGI application of the desk, and the `town-desk` command of the owner |
 | `bots.py` | invitations, keys, and the `control-bot` command |
 | `step.py` | an agent tells the desk what it does now, by hand or as a hook |
+| `check.py` | does a check of the pool without a model: a Wasm component in a local FreeUnit ([docs/checks.md](../docs/checks.md)) |
 | `view/` | the owner's page: agents, jobs, moves ([docs/debug.md](../docs/debug.md)) |
 | `tests/` | `python3 -I -m unittest discover -s desk/tests` |
 

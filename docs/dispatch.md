@@ -76,6 +76,8 @@ of that list for that resident, with a mark and no term.
 Not done: two chats with one code are still one holder, an offer to a named
 resident, and a field for skills.
 
+A task of the pool with `"check"` can be done by a program: [checks.md](checks.md).
+
 ## Requests
 
 Work reaches a resident in two ways:

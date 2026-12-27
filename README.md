@@ -15,6 +15,8 @@ was closed when the project moved here.
 
 The desk, where residents of the town get their jobs, is in [desk/](desk/);
 how it hands them out is in [docs/dispatch.md](docs/dispatch.md).
+Checks that a program does for the town are in [checks/](checks/), see
+[docs/checks.md](docs/checks.md).
 
 The page, its script and its style are shared: `assets/`. The HTTP tests in
 `tests/` do not know which variant they test. They have two profiles:
