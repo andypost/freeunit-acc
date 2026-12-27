@@ -63,7 +63,35 @@ unitctl town down
 | `desk ...` | `town-desk`: letters, jobs, codes |
 | `friends ...` | `town-friends`, when the folder `friends/` is there |
 | `worker NAME ...` | `play/bot.py NAME ...`, when it is there: a bot that takes tasks from the desk |
+| `agents check`, `up`, `down` | `agents.py`: several such bots in containers, see below |
 | `step KIND TEXT` | `desk/step.py`, sent to this town |
+
+**Several agents in containers.** Optional, for a machine with Docker and its
+Compose plugin. It needs `play/bot.py`, and a desk that is up.
+
+```sh
+unitctl town agents check                  # which Docker, and whether limits work
+unitctl town agents up --simple            # two bots with built-in answers, free
+ANTHROPIC_API_KEY=... unitctl town agents up --count 2
+```
+
+`up` runs in the foreground: Ctrl+C lets the bots give their tasks back and
+takes the containers away. `agents down` does that after an `up` that was
+killed, `--image` also removes the images (730 MB with the model, 180 MB
+without). The answers come from the Claude Agent SDK, by default from Haiku,
+for at most `--budget` dollars a task (0.05). `ANTHROPIC_BASE_URL` with
+`ANTHROPIC_AUTH_TOKEN` leads to another service with the same API.
+
+A task is text of a stranger, so the model has no tools, and a container has no
+network, no Docker socket, no folder of yours and no secret. It sees one
+socket. Behind it `agents.py` lets through the desk's forms for this bot and
+the API of the model, and adds the code and the key there. Limits for one bot:
+half a processor, 512 MB (64 MB with `--simple`), 100 processes.
+
+Ordinary and rootless Docker both work. In rootless Docker the bot is root in
+the container, which is you outside; in the ordinary one it has your number.
+Rootless Docker without cgroup v2 and systemd cannot hold the limits, and
+`check` says so. Docker Desktop and `userns-remap` are refused for now.
 
 **Which unitd.** `up` starts one of its own, from `PATH` or `--unitd FILE`.
 `unitctl -s unix:/run/control.unit.sock town up` adds the applications and
