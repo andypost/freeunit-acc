@@ -1,0 +1,78 @@
+# The yard: issues, pull requests and the bots on them
+
+```sh
+python3 yard/yard.py          # http://127.0.0.1:8231/
+```
+
+One page shows which pull requests belong to one issue or direction, which waits
+for which, which bots worked on them or work now, and which reviews are missing.
+It only reads GitHub: it asks nobody for a review and writes nothing there.
+Python 3.9 or later, nothing to install. No answer is over 16 KB.
+
+| Address | What |
+|---|---|
+| `/`, `/at?id=…` | everything; one issue or direction in detail |
+| `/open` | open issues that have no pull request |
+| `/news` | what happened, newest first |
+| `/now` | one line for each pull request, for `curl` |
+| `/map`, `/map?in=…` | JSON in the words of the engine of the town, `fu-map/1` (a proposal): a village is an issue or a direction, a house is a pull request, a resident is a bot, a road goes from a pull request to the one it waits for. `left_out` counts what did not fit |
+
+## What belongs together
+
+The first of these that says something:
+
+1. `plan.json`, `directions`: a title, its pull requests, and an `issue` or `null`.
+2. The text of the pull request: `Closes #5`, `Fixes o/r#5`, `Part of #5`, `Refs #5`.
+3. The pull request below it in a stack.
+
+A pull request waits for the one whose branch is its base, and for those in
+`after` of the plan.
+
+## Bots
+
+- **wrote**: `Co-Authored-By` in a commit, with a name from `bots` of the plan; or a bot opened it.
+- **read**: a review. "The last version" means that its commit is still the head.
+- **commented**: `Posted-by: NAME (…)` or the footer of Claude Code.
+- **now**: the desk (`--desk`, `town.json` or the pulse) says that the bot has a job whose title names the item:
+  `owner/repo#5`, or `PR 5` for the repository `desk_repo`.
+
+A signature counts only from a login with rights in the repository or a GitHub App.
+People are not named. Comments of an issue are read from the last 100 of the
+repository, so older ones from before the first start can be missing.
+
+## Reviews
+
+`reviews` of the plan says which files need which kind of reader; a pull request
+gets the first `reviews_max` that match. To fill a place, a review says so on a line
+of its own, with the `id` of the plan:
+
+```
+Posted-by: Codex (gpt-6)
+Review-as: security
+```
+
+The place is empty again ("out of date") when new commits come. A review without
+this line counts as read and fills no place.
+
+## News
+
+An event is a line of the news and a reason to read GitHub again. It changes
+nothing else, so a lost event does no harm; everything is read again every 10 minutes.
+
+| Way | For whom | |
+|---|---|---|
+| no flag | everybody | Asks GitHub each minute with the login of `gh` or `GITHUB_TOKEN`; "nothing changed" costs nothing. Without a login GitHub gives 60 answers an hour: it asks each 10 minutes and the first full picture takes some hours. |
+| `--forward OWNER/REPO` | the owner of a repository, on a laptop | Runs `gh webhook forward` (`gh extension install cli/gh-webhook`). **It makes a real webhook** in that repository while it runs and needs the rights for it. GitHub means it for tests only and allows one person at a time. The secret is in its command line, so other users of the computer can see it. When it ends, the yard asks by itself again. |
+| `--hook` | a server with an address | Takes a usual webhook at `/hook`: content type `application/json`, the secret from `~/.local/share/fu-yard/hook.secret`, the events Issues, Issue comments, Pull requests, Pull request reviews and Pull request review comments. |
+
+An event without a right signature is refused before it is read. Private
+repositories are never shown. Run one process of it, behind a proxy; it listens on
+127.0.0.1 only.
+
+## Tests
+
+```sh
+python3 -I -m unittest discover -s yard/tests
+```
+
+Not tried: a real webhook, a real `gh webhook forward`, macOS, Windows.

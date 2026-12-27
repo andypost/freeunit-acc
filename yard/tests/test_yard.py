@@ -1,0 +1,291 @@
+"""The yard with a small GitHub of its own: no network, no real webhook.
+
+  python3 -I -m unittest discover -s yard/tests
+"""
+
+import hashlib
+import hmac
+import io
+import json
+import os
+import shutil
+import sys
+import tempfile
+import threading
+import time
+import unittest
+import urllib.error
+import urllib.request
+from unittest import mock
+from wsgiref.simple_server import make_server
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.dirname(HERE))
+
+import hub  # noqa: E402
+import yard  # noqa: E402
+
+OPEN = urllib.request.build_opener(urllib.request.ProxyHandler({})).open
+OWNER = {"user": {"login": "owner"}, "author_association": "OWNER"}
+PLAN = {"repos": ["o/a", "o/b"], "desk_repo": "o/a", "after": {"o/b#1": ["o/a#10"]}, "bots": ["Claude", "Muse"], "reviews_max": 2,
+        "directions": [{"id": "mail", "title": "Почта", "issue": None, "prs": ["o/b#1"]}],
+        "reviews": [{"id": "security", "title": "безопасность", "paths": ["desk/*"]}, {"id": "python", "title": "Python", "paths": ["*.py"]},
+                    {"id": "words", "title": "тексты", "paths": ["*.md"]}]}
+
+
+def pull(repo, n, base="main", body="", draft=True, title="", user="owner"):
+    return {"number": n, "title": title or f"change {n}", "body": body, "draft": draft, "html_url": f"https://github.com/{repo}/pull/{n}", "updated_at": "t1",
+            "user": {"login": user}, "head": {"ref": f"b{n}", "sha": f"sha{n}", "repo": {"full_name": repo}}, "base": {"ref": base}}
+
+
+class GitHub:
+    """Answers by path.  What is not set is an empty list."""
+
+    def __init__(self):
+        self.asked, self.down, self.commit = [], None, "x\n\nCo-Authored-By: Claude Opus 5.6 <a@b>\nCo-authored-by: Some Person <p@q>"
+        issue = {"number": 1, "title": "Наладить <почту>", "state": "open", "html_url": "https://github.com/o/a/issues/1"}
+        self.pulls = {"o/a": [pull("o/a", 10, body="Part of #1"), pull("o/a", 11, base="b10"), pull("o/a", 12, body="Closes #10")], "o/b": [pull("o/b", 1)]}
+        self.issues = {"o/a": [issue, {"number": 10, "pull_request": {}}, {**issue, "number": 2, "title": "Без PR"}], "o/b": []}
+        self.reviews, self.comments, self.checks, self.private = {}, [], ["success"], False
+        self.files = ["desk/desk.py", "README.md"]
+
+    def __call__(self, path, etag):
+        self.asked.append(path)
+        if self.down:
+            raise self.down
+        owner, name, *rest = path.removeprefix("repos/").partition("?")[0].split("/")
+        repo, second = f"{owner}/{name}", rest[0] if rest else ""
+        if not rest:
+            found = {"private": self.private}
+        elif rest == ["issues"]:
+            found = self.issues[repo]
+        elif rest == ["pulls"]:
+            found = self.pulls[repo]
+        elif rest == ["issues", "comments"]:
+            found = self.comments if repo == "o/a" else []
+        elif second == "issues" and len(rest) == 2:
+            found = next(i for i in self.issues[repo] if i["number"] == int(rest[1]))
+        elif second == "commits":
+            found = {"check_runs": [{"conclusion": c} for c in self.checks]}
+        elif second == "pulls" and len(rest) == 2:
+            found = {"mergeable_state": "clean"}
+        else:
+            found = {"files": [{"filename": f} for f in self.files], "commits": [{"commit": {"message": self.commit}}],
+                     "reviews": self.reviews.get(f"{repo}#{rest[1]}" if len(rest) > 1 else "", [])}.get(rest[-1], [])
+        return json.dumps(found), ""
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.folder = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.folder)
+        self.github = GitHub()
+        self.yard = yard.Yard(self.folder, PLAN, hook=True, fetch=self.github)
+
+    def houses(self):
+        self.yard.hub.round()
+        return {h["id"]: h for v in self.yard.look() for h in v["houses"]}
+
+    def get(self, path, method="GET", body=b"", **env):
+        path, _, query = path.partition("?")
+        codes = []
+        found = self.yard({"REQUEST_METHOD": method, "PATH_INFO": path, "QUERY_STRING": query, "CONTENT_LENGTH": str(len(body)), "wsgi.input": io.BytesIO(body), **env},
+                          lambda code, headers: codes.append(int(code[:3])))
+        return codes[0], b"".join(found).decode()
+
+
+class Picture(Base):
+    def test_a_pull_request_finds_its_issue(self):
+        found = self.houses()
+        self.assertEqual([(found[k]["in"], found[k]["why"]) for k in ("o/a#10", "o/a#11", "o/a#12", "o/b#1")],
+                         [("o/a#1", "text"), ("o/a#1", "stack"), (None, None), ("mail", "plan")])      # 12 names a pull request, not an issue
+        self.assertEqual((found["o/a#11"]["after"], found["o/b#1"]["after"]), (["o/a#10"], ["o/a#10"]))
+
+    def test_an_issue_of_the_plan_is_one_village_with_the_direction(self):
+        self.yard.hub.plan = {**PLAN, "directions": [{"id": "mail", "title": "Почта", "issue": "o/a#1", "prs": ["o/b#1"]}]}
+        self.houses()
+        self.assertEqual([(v["name"], v["kind"], len(v["houses"])) for v in self.yard.look() if v["id"] == "o/a#1"], [("Почта", "issue", 3)])
+
+    def test_places_for_reviews(self):
+        review = {**OWNER, "state": "COMMENTED", "commit_id": "sha10", "body": "Posted-by: Muse Spark (x)\nReview-as: security"}
+        self.github.reviews["o/a#10"] = [review]
+        house = self.houses()["o/a#10"]
+        self.assertEqual([(p["id"], p["who"], p["state"]) for p in house["places"]], [("security", "Muse Spark", "done"), ("python", None, "empty")])
+        self.assertEqual(house["bots"], [{"name": "Claude Opus 5.6", "roles": ["made"], "now": False}, {"name": "Muse Spark", "roles": ["read"], "now": True}])
+        for change, state in (({"commit_id": "old"}, "old"), ({"state": "CHANGES_REQUESTED"}, "trouble")):
+            self.github.reviews["o/a#10"] = [review, {**review, **change}]
+            self.github.pulls["o/a"][0]["updated_at"] += "+"
+            self.assertEqual(self.houses()["o/a#10"]["places"][0]["state"], state)
+
+    def test_a_stranger_can_not_sign_as_a_bot_or_fill_a_place(self):
+        self.github.reviews["o/a#10"] = [{**OWNER, "author_association": "NONE", "state": "APPROVED", "commit_id": "sha10", "body": "Posted-by: Muse\nReview-as: security"}]
+        house = self.houses()["o/a#10"]
+        self.assertEqual((house["places"][0]["state"], [b["name"] for b in house["bots"]]), ("empty", ["Claude Opus 5.6"]))
+
+    def test_people_are_not_named(self):
+        self.github.comments = [{**OWNER, "body": "hi", "issue_url": "x/1"}, {**OWNER, "body": "Posted-by: Claude Opus 5.5 (c)", "issue_url": "x/1"}]
+        self.houses()
+        page = self.get("/at?id=o/a%231")[1]
+        self.assertIn("Claude Opus 5.5 (комментировал)", page)
+        self.assertNotIn("Some Person", page + json.dumps(self.yard.map("o/a#1")))
+        self.assertNotIn("owner", page)
+
+    def test_red_checks_and_the_desk(self):
+        self.github.checks = ["success", "failure"]
+        self.yard.pulse.now = lambda: {"bots": [{"name": "muse", "state": "works", "task": "PR 10: x"}, {"name": "dot", "state": "free", "task": "PR 11"},
+                                                {"name": "pi", "state": "taken", "task": "o/b#1 y"}]}
+        found = self.houses()
+        self.assertEqual((found["o/a#10"]["state"], found["o/a#10"]["busy"], found["o/a#11"]["busy"], found["o/b#1"]["busy"]),
+                         ("trouble", [{"name": "muse", "state": "works"}], [], [{"name": "pi", "state": "taken"}]))
+
+    def test_no_answer_keeps_the_last_picture_and_its_time(self):
+        self.houses()
+        self.yard.hub.picture["at"] = 1000
+        for why in (hub.Limit(), OSError("down")):
+            self.github.down = why
+            self.assertEqual(len(self.houses()), 4)
+            self.assertEqual(self.yard.hub.picture["at"], 1000)
+        self.assertIn("не удалось прочитать", self.get("/")[1])
+
+    def test_a_limit_in_the_middle_leaves_the_rest_unread(self):
+        with mock.patch.object(self.yard.hub, "detail", side_effect=hub.Limit):
+            self.assertEqual({h["state"] for h in self.houses().values()}, {"nodata"})
+        self.assertIn("подробности ещё не прочитаны", self.get("/")[1])
+
+    def test_unchanged_pull_requests_are_not_read_again(self):
+        self.houses()
+        self.github.asked.clear()
+        self.houses()
+        self.assertFalse([p for p in self.github.asked if "/pulls/" in p])
+
+    def test_a_private_repository_is_not_shown(self):
+        self.github.private = True
+        self.assertEqual(self.houses(), {})
+        self.assertIn("закрытый", self.get("/")[1])
+
+
+class Pages(Base):
+    def test_no_answer_is_over_16_kb_and_nothing_is_lost(self):
+        self.github.pulls["o/a"] = [pull("o/a", n, body="Part of #1", title="Ж<" * 100) for n in range(20, 110)]
+        self.github.issues["o/a"] += [{"number": n, "title": "Ж" * 200, "state": "open", "html_url": "https://x"} for n in range(200, 260)]
+        self.houses()
+        for i in range(400):
+            self.yard.hub.event("issues", str(i), {"action": "opened", "repository": {"full_name": "o/a"}, "issue": {"number": 1, "title": "Ж" * 200}})
+        for path in ("/now", "/map", "/map?in=o/a%231"):
+            self.assertLess(len(self.get(path)[1].encode()), 15_500, path)
+        self.assertGreater(self.yard.map("o/a#1")["left_out"], 0)
+        seen, path = set(), "/at?id=o/a%231"
+        while path:
+            code, page = self.get(path)
+            self.assertLess(len(page.encode()), 15_500, path)
+            seen |= {n for n in range(20, 110) if f"/pull/{n}\"" in page}
+            path = page.partition('<p><a href="/at?id=o/a%231&amp;from=')[2].partition('"')[0]
+            path = path and "/at?id=o/a%231&from=" + path
+        self.assertEqual(len(seen), 90)
+        for path in ("/", "/open", "/news"):
+            self.assertLess(len(self.get(path)[1].encode()), 15_500, path)
+
+    def test_text_from_github_is_escaped(self):
+        self.houses()
+        self.assertIn("Наладить &lt;почту&gt;", self.get("/")[1])
+        self.assertNotIn("<почту>", self.get("/")[1])
+
+    def test_unknown_addresses(self):
+        self.assertEqual([self.get(p)[0] for p in ("/x", "/at?id=x", "/map?in=x")], [404] * 3)
+
+
+class Hook(Base):
+    def send(self, body, kind="issue_comment", key="d1", secret=None, **env):
+        body = body if isinstance(body, bytes) else json.dumps(body).encode()
+        sign = "sha256=" + hmac.new((secret or self.yard.secret()).encode(), body, hashlib.sha256).hexdigest()
+        return self.get("/hook", "POST", body, HTTP_X_GITHUB_EVENT=kind, HTTP_X_GITHUB_DELIVERY=key, HTTP_X_HUB_SIGNATURE_256=sign, **env)
+
+    comment = {"action": "created", "repository": {"full_name": "o/a", "private": False}, "sender": {"login": "owner"}, "issue": {"number": 10, "title": "change 10"},
+               "comment": {**OWNER, "id": 5, "body": "Posted-by: Claude Opus 5.6 (x)"}}
+
+    def test_an_event_wakes_the_one_on_duty_once(self):
+        self.assertEqual(self.send(self.comment), (202, "new\n"))
+        self.assertTrue(self.yard.hub.wake.is_set())
+        self.yard.hub.wake.clear()
+        self.assertEqual(self.send(self.comment, key="d2"), (202, "nothing new\n"))
+        self.assertFalse(self.yard.hub.wake.is_set())
+        self.assertEqual([(n["item"], n["bot"], n["action"]) for n in self.yard.hub.news(9)], [("o/a#10", "Claude Opus 5.6", "created")])
+
+    def test_what_is_refused(self):
+        self.assertEqual(self.send(self.comment, secret="other")[0], 403)
+        self.assertEqual(self.get("/hook", "POST", b"{}")[0], 403)
+        self.assertEqual(self.get("/hook", "POST", b"{}", HTTP_X_HUB_SIGNATURE_256="sha256=\xff")[0], 403)
+        self.assertEqual(self.send(b"")[0], 413)
+        self.assertEqual(self.send(b"{", key="d")[0], 400)
+        for change in ({"repository": {"full_name": "x/y"}}, {"repository": {"full_name": "o/a", "private": True}}, {"action": "locked"}):
+            self.assertEqual(self.send({**self.comment, **change})[1], "nothing new\n")
+        self.assertEqual(self.send({"zen": "x", "repository": {"full_name": "o/a"}}, kind="ping")[0], 202)
+        self.assertEqual(self.yard.hub.news(9), [])
+        self.yard.hook = False
+        self.assertEqual(self.send(self.comment)[0], 404)
+
+    def test_the_secret_is_for_the_owner_only(self):
+        self.yard.secret()
+        self.assertEqual(os.stat(self.yard.secret_file).st_mode & 0o777, 0o600)
+
+    def test_polling_brings_the_same_news_once(self):
+        event = {"id": "77", "type": "IssueCommentEvent", "public": True, "actor": {"login": "owner"}, "created_at": "2026-12-27T00:00:00Z",
+                 "payload": {k: self.comment[k] for k in ("action", "issue", "comment")}}
+        with mock.patch.object(self.yard.hub, "get", lambda path: [event] if "o/a" in path else []):
+            self.assertTrue(self.yard.hub.look())
+            self.assertFalse(self.yard.hub.look())
+        self.assertEqual(self.send(self.comment)[1], "nothing new\n")
+        self.assertEqual(self.yard.hub.news(1)[0]["at"], 1798329600)
+
+    def test_a_forward_through_gh(self):
+        """A stand-in for gh posts one signed event and ends; then the yard asks by itself again."""
+        self.yard.hook = False
+        gh = os.path.join(self.folder, "gh")
+        with open(gh, "w", encoding="utf-8") as f:
+            f.write(f"""#!{sys.executable}
+import hashlib, hmac, sys, time, urllib.request
+args = dict(zip(sys.argv[3::2], sys.argv[4::2]))
+assert sys.argv[1:3] == ["webhook", "forward"] and args["--repo"] == "o/a" and "issue_comment" in args["--events"]
+body = {json.dumps(self.comment).encode()!r}
+sign = "sha256=" + hmac.new(args["--secret"].encode(), body, hashlib.sha256).hexdigest()
+urllib.request.build_opener(urllib.request.ProxyHandler({{}})).open(urllib.request.Request(args["--url"], body, {{"X-GitHub-Event": "issue_comment", "X-GitHub-Delivery": "d", "X-Hub-Signature-256": sign}}))
+time.sleep(1)
+""")
+        os.chmod(gh, 0o755)
+        with make_server("127.0.0.1", 0, self.yard, yard.Server, yard.Quiet) as server:
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            with mock.patch.dict(os.environ, {"PATH": self.folder + os.pathsep + os.environ["PATH"]}):
+                self.yard.forward("o/a", server.server_port)
+            self.assertTrue(self.yard.hub.wake.wait(20))
+            self.assertTrue(self.yard.hooked())
+            self.yard.forwards[0].wait(20)
+            self.assertFalse(self.yard.hooked())
+            self.assertIn("Claude Opus 5.6", OPEN(f"http://127.0.0.1:{server.server_port}/news").read().decode())
+            server.shutdown()
+
+
+class Ask(unittest.TestCase):
+    """The answers of GitHub that mean something else than a page."""
+
+    def test_unchanged_limit_and_error(self):
+        folder = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, folder)
+        with mock.patch.object(hub, "token", return_value="t"):
+            h = hub.Hub(folder, PLAN)
+        for code, headers, found in ((304, {}, None), (403, {"X-RateLimit-Remaining": "0"}, hub.Limit), (429, {}, hub.Limit), (404, {}, urllib.error.HTTPError)):
+            why = urllib.error.HTTPError("u", code, "", headers, None)
+            with mock.patch("urllib.request.urlopen", side_effect=why) as call:
+                if found:
+                    self.assertRaises(found, h.ask, "x", "e")
+                else:
+                    self.assertIsNone(h.ask("x", "e"))
+                request = call.call_args[0][0]
+                self.assertEqual((request.full_url, request.get_header("Authorization"), request.get_header("If-none-match")), ("https://api.github.com/x", "Bearer t", "e"))
+
+    def test_seconds(self):
+        self.assertEqual(hub.seconds("1970-01-01T00:01:00Z"), 60)
+        self.assertAlmostEqual(hub.seconds(None), time.time(), delta=5)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -120,6 +120,9 @@ jobs:
       - name: Tests of the game for one player
         run: python3 -I -m unittest discover -s play/tests -v
 
+      - name: Tests of the yard
+        run: python3 -I -m unittest discover -s yard/tests -v
+
   # The static variant: a released FreeUnit serves the page with its `share`
   # route.  The package is a release asset; its hash is pinned here and
   # checked before it is installed.  The container is a throw-away Debian
