@@ -11,12 +11,18 @@ import unittest
 HERE = pathlib.Path(__file__).resolve().parent
 FAKE = """#!/bin/sh
 case "$1" in
-list) echo '{"raw":[{"name":"old","status":"running","type":"php","primary_url":"http://old.ddev.site"}]}';;
-describe) echo '{"raw":{"mailpit_url":"http://old.ddev.site:8025","services":{
+list) echo '{"raw":[{"name":"old","status":"running","type":"php","primary_url":"http://old.ddev.site","approot":"/srv/old"}]}';;
+describe) [ "$2" = old ] || exit 1; echo '{"raw":{"mailpit_url":"http://old.ddev.site:8025","services":{
 "db":{"status":"running"},"web":{"status":"running","http_url":"http://old.ddev.site"},
 "xhgui":{"status":"stopped"}}}}' | tr -d '\\n';;
 stop) sleep 1; echo stopped;;
 config) exit 3;;
+esac
+"""
+DOCKER = """#!/bin/sh
+case "$1" in
+info) echo '["name=seccomp,profile=builtin","name=rootless"]';;
+version) echo '[{"Name":"Engine"}]';;
 esac
 """
 
@@ -29,6 +35,9 @@ class Town(unittest.TestCase):
         fake = root / "ddev"
         fake.write_text(FAKE)
         fake.chmod(0o755)
+        tool = root / "docker"
+        tool.write_text(DOCKER)
+        tool.chmod(0o755)
         new = {"DDEV_BIN": str(fake), "TOWN_JOBS": str(root / "jobs"),
                "TOWN_SITES": str(root / "sites"), "PATH": f"{root}:{os.environ['PATH']}"}
         old = dict(os.environ)
@@ -80,6 +89,31 @@ class Town(unittest.TestCase):
         found = {p["name"]: p for p in json.loads(self.ask("GET", "/town.json")[1])["projects"]}
         self.assertEqual(found["fresh"]["status"], "not ready")
         self.assertEqual(self.ask("GET", "/p/fresh")[0], 200)
+
+    def test_docker_kind(self):
+        found = json.loads(self.ask("GET", "/town.json")[1])["docker"]
+        self.assertEqual(found, {"engine": "docker", "rootless": True})
+        self.assertIn("rootless", self.ask("GET", "/")[1])
+
+    def test_delete_only_what_the_page_built(self):
+        self.assertEqual(self.ask("POST", "/delete", "name=old&confirm=old")[0], 400)
+        self.ask("POST", "/new", "name=fresh&kind=drupal")
+        self.settle("fresh")
+        self.assertEqual(self.ask("POST", "/delete", "name=fresh&confirm=no")[0], 400)
+        self.assertTrue((self.root / "sites/fresh").is_dir())
+        self.assertEqual(self.ask("POST", "/delete", "name=fresh&confirm=fresh")[0], 303)
+        self.assertEqual(self.settle("fresh"), "done")
+        self.assertFalse((self.root / "sites/fresh").exists())
+        self.assertEqual(self.ask("GET", "/p/fresh")[0], 404)
+
+    def test_map(self):
+        found = json.loads(self.ask("GET", "/map")[1])
+        self.assertEqual((found["format"], found["source"], found["left_out"]), ("fu-map/1", "ddev", 0))
+        self.assertEqual(found["villages"][0]["state"], "works")
+        one = json.loads(self.ask("GET", "/map", QUERY_STRING="in=ddev:old")[1])
+        self.assertEqual([h["id"] for h in one["houses"]], ["ddev:old/web", "ddev:old/db", "ddev:old/mail"])
+        self.assertEqual(one["roads"][0], {"from": "ddev:old/web", "to": "ddev:old/db"})
+        self.assertEqual(self.ask("GET", "/map", QUERY_STRING="in=ddev:none")[0], 404)
 
 
 if __name__ == "__main__":

@@ -7,6 +7,9 @@ GET /town.json     the same data, for bots and curl
 GET /p/NAME        one village with its houses; /p/NAME.json for bots
 POST /do           name=NAME&action=start|stop|restart
 POST /new          name=NAME&kind=drupal|wordpress
+POST /delete       name=NAME&confirm=NAME, only for a site that this page built
+GET /map           the villages in the words of the town, format fu-map/1;
+                   /map?in=ID adds the houses and roads of one village
 Local use only: whoever reaches this page controls the projects.
 """
 import fcntl
@@ -19,14 +22,19 @@ import time
 from urllib.parse import parse_qs
 
 DDEV = os.environ.get("DDEV_BIN", "ddev")
-JOBS = os.path.expanduser(os.environ.get("TOWN_JOBS", "~/.ddev-town"))
-SITES = os.path.expanduser(os.environ.get("TOWN_SITES", "~/ddev-town"))
+# A town is one folder.  Without it the page keeps its own two.
+TOWN = os.environ.get("FU_TOWN_DIR")
+JOBS = os.path.expanduser(os.environ.get("TOWN_JOBS") or (f"{TOWN}/ddev/state" if TOWN else "~/.ddev-town"))
+SITES = os.path.expanduser(os.environ.get("TOWN_SITES") or (f"{TOWN}/ddev/sites" if TOWN else "~/ddev-town"))
 HOSTS = os.environ.get("TOWN_HOSTS", "127.0.0.1:8240 localhost:8240").split()
 ACTIONS = {"start": ["start", "-y"], "stop": ["stop"], "restart": ["restart", "-y"]}
 KINDS = {"drupal": "Drupal", "wordpress": "WordPress"}
 NAME = re.compile(r"[a-z]([a-z0-9-]{0,29}[a-z0-9])?")
 HOUSES = {"web": "Website", "db": "Database"}
-BUILDER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "new-site.sh")
+HERE = os.path.dirname(os.path.abspath(__file__))
+BUILDER, REMOVER = f"{HERE}/new-site.sh", f"{HERE}/delete-site.sh"
+ROOM = 8000  # bytes of one answer of /map; some networks cut at 16 KB
+STATES = {"running": "works", "starting": "starts", "stopped": "off", "paused": "off"}
 ENV = {**os.environ, "DDEV_NONINTERACTIVE": "true", "DDEV_NO_TUI": "true"}
 
 
@@ -44,6 +52,27 @@ def ddev(*args):
     if out.returncode:
         raise RuntimeError((out.stderr or out.stdout).strip()[-500:])
     return None
+
+
+def docker(cache={}):
+    """What runs the containers.  DDEV and the docker command use the same one."""
+    if time.time() - cache.get("at", 0) > 60:
+        found = {"engine": "unknown", "rootless": None}
+        try:
+            def ask(what, form):
+                out = subprocess.run(["docker", what, "--format", form], env=ENV, text=True,
+                                     capture_output=True, timeout=10, stdin=subprocess.DEVNULL)
+                return json.loads(out.stdout) if out.returncode == 0 else None
+            options = ask("info", "{{json .SecurityOptions}}")
+            parts = ask("version", "{{json .Server.Components}}")
+            if options is not None and parts is not None:
+                podman = any(c["Name"].startswith("Podman") for c in parts)
+                found = {"engine": "podman" if podman else "docker",
+                         "rootless": "name=rootless" in options}
+        except (OSError, ValueError, subprocess.TimeoutExpired):
+            pass
+        cache.update(at=time.time(), found=found)
+    return cache["found"]
 
 
 def job(name, output=False):
@@ -99,16 +128,17 @@ def run(name, action, command, **more):
 
 def town():
     found = [{"name": p["name"], "status": p.get("status"), "type": p.get("type"),
-              "url": p.get("primary_url") or None, "last": job(p["name"])}
+              "url": p.get("primary_url") or None, "last": job(p["name"]),
+              "ours": p.get("approot") == f"{SITES}/{p['name']}"}
              for p in ddev("list") or []]
     # A new site that DDEV does not know yet, or that failed before that.
     known = {p["name"] for p in found}
     for name in sorted(os.listdir(SITES)) if os.path.isdir(SITES) else []:
         last = job(name) if NAME.fullmatch(name) and name not in known else None
-        if last and last["action"] == "build" and last["state"] != "done":
+        if last and last["action"] in ("build", "delete") and last["state"] != "done":
             found.append({"name": name, "status": "not ready", "type": last.get("kind"),
-                          "url": None, "last": last})
-    return {"projects": found}
+                          "url": None, "last": last, "ours": True})
+    return {"docker": docker(), "projects": found}
 
 
 def village(name):
@@ -133,7 +163,63 @@ def village(name):
     return data
 
 
+def state(status, last=None):
+    """The state in the words of the town."""
+    if last and last["state"] == "in progress":
+        return "starts" if last["action"] != "stop" else "works"
+    if last and last["state"] == "failed":
+        return "trouble"
+    return STATES.get(status, "trouble")
+
+
+def town_map(only=None):
+    """The villages, or all of one village, in the format of the town."""
+    found = {"format": "fu-map/1", "town": os.environ.get("DESK_TOWN", "freeunit"),
+             "source": "ddev", "at": int(time.time()), "left_out": 0}
+
+    def fit(key, items):
+        room = ROOM - 200 - len(json.dumps(found, ensure_ascii=False).encode())
+        kept = []
+        for item in items:
+            room -= len(json.dumps(item, ensure_ascii=False).encode()) + 2
+            if room < 0:
+                break
+            kept.append(item)
+        found[key] = kept
+        found["left_out"] += len(items) - len(kept)
+
+    def shape(p):
+        return {"id": f"ddev:{p['name']}", "kind": str(p["type"]), "name": p["name"],
+                "state": state(p["status"], p["last"]), "native": p["status"], "url": p["url"]}
+
+    if only is None:
+        fit("villages", [shape(p) for p in town()["projects"]])
+        return found
+    p = village(only.removeprefix("ddev:")) if only.startswith("ddev:") else None
+    if p is None:
+        return None
+    fit("villages", [shape(p)])
+    fit("houses", [{"id": f"{only}/{h['name']}", "in": only, "kind": h["name"], "name": h["title"],
+                    "state": state(h["status"]), "native": h["status"], "url": h["url"]}
+                   for h in p["houses"]])
+    names = {h["name"] for h in p["houses"]}
+    fit("roads", [{"from": f"{only}/web", "to": f"{only}/{to}"}
+                  for to in ("db", "mail") if {"web", to} <= names])
+    return found
+
+
 e = html.escape
+
+
+def docker_line(d):
+    if d["engine"] == "unknown":
+        return "Docker did not say how it runs."
+    name = d["engine"].capitalize()
+    if d["rootless"]:
+        return (f"{name} runs without administrator rights (rootless). "
+                "What reaches this page has the rights of your user, not of the administrator.")
+    return (f"{name} runs in the ordinary way, with administrator rights. "
+            "What reaches this page is close to having administrator rights on this computer.")
 
 
 def layout(title, body):
@@ -169,6 +255,7 @@ def town_page(data):
                   '<small id="rule">Small Latin letters, digits and hyphens, for example my-blog.</small></p>'
                   f'<p><label>What runs in it: <select name="kind">{kinds}</select></label></p>'
                   '<p><button>Build</button> This takes several minutes and downloads files.</p></form>'
+                  f'<h2>Docker</h2><p>{e(docker_line(data["docker"]))}</p>'
                   '<p><a href="/">Refresh</a>. <a href="/town.json">Same data as JSON</a></p>')
 
 
@@ -185,6 +272,12 @@ def village_page(p):
         opened = " open" if p["last"]["state"] == "failed" else ""
         body += (f'<details{opened}><summary>What the last action printed</summary>'
                  f'<pre>{e(p["last"].get("output", ""))}</pre></details>')
+    if p["ours"] and not (p["last"] and p["last"]["state"] == "in progress"):
+        body += (f'<details><summary>Delete {e(p["name"])}</summary><form method="post" action="/delete">'
+                 '<p>This removes the site, its files, its database and its containers. There is no way back.</p>'
+                 f'<input type="hidden" name="name" value="{e(p["name"])}">'
+                 f'<p><label>Type {e(p["name"])} to confirm: <input name="confirm" required autocomplete="off"></label></p>'
+                 '<button>Delete for good</button></form></details>')
     here = "/p/" + e(p["name"])
     return layout(p["name"], body + f'<p><a href="{here}">Refresh</a>. <a href="{here}.json">Same data as JSON</a></p>')
 
@@ -215,6 +308,11 @@ def application(environ, start_response):
                 return as_json(town())
             if path == "/":
                 return reply("200 OK", town_page(town()), "text/html")
+            if path == "/map":
+                only = parse_qs(environ.get("QUERY_STRING", "")).get("in", [None])[0]
+                data = town_map(only)
+                if data:
+                    return as_json(data)
             if path.startswith("/p/"):
                 name = path[3:].removesuffix(".json")
                 data = village(name)
@@ -222,11 +320,22 @@ def application(environ, start_response):
                     return as_json(data)
                 if data:
                     return reply("200 OK", village_page(data), "text/html")
-        if method == "POST" and path in ("/do", "/new"):
+        if method == "POST" and path in ("/do", "/new", "/delete"):
             size = min(int(environ.get("CONTENT_LENGTH") or 0), 4096)
             form = parse_qs(environ["wsgi.input"].read(size).decode("utf-8", "replace"))
             name = form.get("name", [""])[0]
             known = {p["name"] for p in ddev("list") or []}
+            if path == "/delete":
+                site = next((p for p in town()["projects"] if p["name"] == name and p["ours"]), None)
+                if site is None:
+                    return reply("400 Bad Request", "This page deletes only the sites that it built\n")
+                if form.get("confirm", [""])[0] != name:
+                    return reply("400 Bad Request", "Type the name of the site to confirm\n")
+                started = run(name, "delete", ["sh", REMOVER, name, f"{SITES}/{name}", f"{JOBS}/{name}.login"],
+                              kind=site["type"])
+                if not started:
+                    return reply("409 Conflict", "This project is busy\n")
+                return reply("303 See Other", "Started\n", "text/plain", ("Location", "/"))
             if path == "/do":
                 action = form.get("action", [""])[0]
                 if action not in ACTIONS or name not in known:
