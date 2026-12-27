@@ -21,7 +21,8 @@ from urllib.parse import parse_qs, quote
 from wsgiref.simple_server import WSGIRequestHandler, WSGIServer, make_server
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path[1:1] = [HERE, os.path.join(HERE, "..", "play")]
+sys.path[1:1] = [HERE, os.path.join(HERE, "..", "play"), os.path.join(HERE, "..", "houses")]
+import houses  # noqa: E402
 import hub  # noqa: E402
 import pulse  # noqa: E402
 from screen import OPS_STATES, ROOM, STYLE, e, fit  # noqa: E402
@@ -97,6 +98,7 @@ class Yard:
         def people(key):
             return [{"name": n, **w} for n, w in workers.get(key, {}).items()], [{"name": n, "state": s} for n, s in now.get(key, [])]
 
+        live = {h["pr"]: h["url"] for h in houses.open_houses().values()}
         villages = []
         for v in picture["villages"]:
             did, does = people(v["id"])
@@ -105,7 +107,7 @@ class Yard:
         by_id = {v["id"]: v for v in villages}
         for h in picture["houses"]:
             did, does = people(h["id"])
-            by_id.get(h["in"], villages[-1])["houses"].append({**h, "bots": did, "busy": does, "after": waits.get(h["id"], [])})
+            by_id.get(h["in"], villages[-1])["houses"].append({**h, "bots": did, "busy": does, "after": waits.get(h["id"], []), "live": live.get(h["id"])})
         return villages
 
     # ---------- pages ----------
@@ -131,7 +133,7 @@ class Yard:
         villages = self.look()
         def village(v):
             missing = list(dict.fromkeys(p["for"] for h in v["houses"] for p in h["places"] or [] if p["state"] != "done"))
-            houses = "".join(f"<li>{link(h['url'], short(h['id']))} {e(h['name'][:70])}: {native(h)}{after(h)}</li>" for h in v["houses"])
+            houses = "".join(f"<li>{link(h['url'], short(h['id']))} {e(h['name'][:70])}: {native(h)}{after(h)}{live(h)}</li>" for h in v["houses"])
             return (f"<h2>{link('/at?id=' + quote(v['id']), v['name'])}</h2><p>{belongs(v)}"
                     + (f"<br>Не хватает ревью: {e(', '.join(missing))}." if missing else "") + f"</p><ul>{houses}</ul>")
         lone = sum(v["kind"] == "issue" and v["native"] == "open" and not v["houses"] for v in villages)
@@ -147,7 +149,7 @@ class Yard:
             return None
         def house(h):
             places = "".join(f"<li>{e(p['for'])}: {PLACES[p['state']]}{', ' + e(p['who']) if p['who'] else ''}</li>" for p in h["places"] or [])
-            return (f"<h2>{link(h['url'], short(h['id']))} {e(h['name'])}</h2><p>{native(h).capitalize()}{after(h)}.{busy(h)}<br>{worked(h)}</p>"
+            return (f"<h2>{link(h['url'], short(h['id']))} {e(h['name'])}</h2><p>{native(h).capitalize()}{after(h)}{live(h)}.{busy(h)}<br>{worked(h)}</p>"
                     + (f"<h3>Какие ревью нужны для {e(short(h['id']))}</h3><ul>{places}</ul>" if places else ""))
         return self.fitted(v["name"], f'<p><a href="/">Вся верфь</a></p><p>{belongs(v)}{busy(v)}{"<br>" + worked(v) if v["bots"] else ""}</p>',
                            map(house, v["houses"]), "", f"/at?id={quote(id_)}&from=", start)
@@ -187,7 +189,7 @@ class Yard:
         if v is None:
             return None
         found["villages"] = [{k: v[k] for k in ("id", "kind", "name", "state", "native", "url")}]
-        houses = [{**{k: h[k] for k in ("id", "kind", "name", "state", "native", "url", "ci", "conflict", "why", "places")}, "in": v["id"]} for h in v["houses"]]
+        houses = [{**{k: h[k] for k in ("id", "kind", "name", "state", "native", "url", "ci", "conflict", "why", "places", "live")}, "in": v["id"]} for h in v["houses"]]
         homes = [(h["id"], h) for h in v["houses"]] + [(v["id"], v)]
         bots = [{"id": f"{b['name']}@{at}", "in": at, "kind": "bot", "name": b["name"], "state": "off", "native": ",".join(b["roles"]), "url": None} for at, h in homes for b in h["bots"]]
         bots += [{"id": f"{b['name']}@{at}", "in": at, "kind": "bot", "name": b["name"], "state": "works", "native": b["state"], "url": None} for at, h in homes for b in h["busy"]]
@@ -258,6 +260,10 @@ def native(h):
     else:
         found += [CI[h["ci"]]] + ["конфликт с основной веткой"] * h["conflict"]
     return ", ".join(found)
+
+
+def live(h):
+    return f", {link(h['live'], 'домик ' + short(h['id']) + ' открыт')}" if h["live"] else ""
 
 
 def after(h):

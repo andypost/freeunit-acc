@@ -123,6 +123,13 @@ jobs:
       - name: Tests of the yard
         run: python3 -I -m unittest discover -s yard/tests -v
 
+      # Ubuntu lets no ordinary program make the namespaces that the walls of a house need.
+      - name: Tests of the houses
+        run: |
+          sudo apt-get update -q && sudo apt-get install -qy bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          FU_NEED_WALLS=1 python3 -I -m unittest discover -s houses/tests -v
+
   # The static variant: a released FreeUnit serves the page with its `share`
   # route.  The package is a release asset; its hash is pinned here and
   # checked before it is installed.  The container is a throw-away Debian
