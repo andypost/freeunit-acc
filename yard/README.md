@@ -15,7 +15,7 @@ Python 3.9 or later, nothing to install. No answer is over 16 KB.
 | `/open` | open issues that have no pull request |
 | `/news` | what happened, newest first |
 | `/now` | one line for each pull request, for `curl` |
-| `/map`, `/map?in=…` | JSON in the words of the engine of the town, `fu-map/1` (a proposal): a village is an issue or a direction, a house is a pull request, a resident is a bot, a road goes from a pull request to the one it waits for. `left_out` counts what did not fit |
+| `/map`, `/map?in=…` | JSON in the words of the engine of the town, `fu-map/1` (a proposal): a village is an issue or a direction, a house is a pull request, a resident is a bot, a road goes from a pull request to the one it waits for. `town` is `DESK_TOWN`, as in the pulse, or `freeunit`; `left_out` counts what did not fit |
 
 ## What belongs together
 

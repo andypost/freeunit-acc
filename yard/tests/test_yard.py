@@ -199,6 +199,11 @@ class Pages(Base):
         self.assertIn("Наладить &lt;почту&gt;", self.get("/")[1])
         self.assertNotIn("<почту>", self.get("/")[1])
 
+    def test_the_map_names_its_town(self):
+        self.assertEqual(json.loads(self.get("/map")[1])["town"], "freeunit")
+        with mock.patch.dict(os.environ, {"DESK_TOWN": "local"}):
+            self.assertEqual(json.loads(self.get("/map")[1])["town"], "local")
+
     def test_unknown_addresses(self):
         self.assertEqual([self.get(p)[0] for p in ("/x", "/at?id=x", "/map?in=x")], [404] * 3)
 

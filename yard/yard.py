@@ -178,7 +178,7 @@ class Yard:
     def map(self, only=None):
         """The words of the engine of the town.  Without `only` just the villages, with it all of one village."""
         villages = self.look()
-        found = {"format": "fu-map/1", "source": "github", "at": self.hub.picture["at"], "left_out": 0}
+        found = {"format": "fu-map/1", "town": os.environ.get("DESK_TOWN", "freeunit"), "source": "github", "at": self.hub.picture["at"], "left_out": 0}
         if only is None:
             items = [{**{k: v[k] for k in ("id", "kind", "name", "state", "native", "url")}, "houses": len(v["houses"])} for v in villages]
             shown, found["left_out"] = fit([json.dumps(i, ensure_ascii=False) + ", " for i in items], ROOM - 300)
