@@ -83,8 +83,8 @@ outside text. At most 256 KiB. The page shows at most 200 rows of each list.
 Version 2 adds two lists. It keeps every field of version 1, so a page that
 reads version 1 keeps working. The component serves any JSON object, so the
 server needs no change for version 2. The page shows the version 1 fields
-only, until its script is extended. Nothing writes version 2 yet; see
-[server.md](server.md).
+and the private part below; `sources`, `stacks` and `budgets` are not shown
+yet. Nothing writes those three yet; see [server.md](server.md).
 
 ```json
 {
@@ -119,6 +119,15 @@ only, until its script is extended. Nothing writes version 2 yet; see
 | `stacks[].gates[]` | `{gate, verdict, head, stale}` | one row per required gate; `verdict` is `pass`, `blocker`, `unavailable`, `error` or `pending` |
 | `budgets[]` | `{line, state, reason}` | `state` is `ok`, `low` or `unavailable`; no money amounts |
 
-The writer puts only sanitised values here: no outside text, no URLs from
+### Private part (`registry`)
+
+A state file with `"scope": "private"` can also hold `registry`, with the lists
+`machines`, `services`, `access` and `spend`. `registry/build.py` writes it and
+[registry/README.md](../registry/README.md) names its fields. Only there are
+host names and money amounts allowed; a public state file has no `registry`.
+`stale_after_s` replaces the 60 s after which the page calls the file stale.
+The page hides a section whose field is missing.
+
+For a public state file, the writer puts only sanitised values here: no outside text, no URLs from
 outside authors, no host names. The limit of 256 KiB and the 200 rows per
 list still hold.

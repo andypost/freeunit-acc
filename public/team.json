@@ -1,0 +1,11 @@
+{"version": 1, "taken_at": "2026-12-26T23:31:48Z", "contributors": [
+  {"name": "Muse", "desk": true, "sent": 20, "tasks": [{"state": "sent", "title": "PR 1167: feat(controller): add a read-only status socket with Prometheus metrics"}]},
+  {"name": "Grok", "desk": true, "sent": 0, "tasks": []},
+  {"name": "Dot", "desk": true, "sent": 1, "tasks": [{"state": "next", "title": "Harness PR 93: замеры на чужой машине"}, {"state": "asked", "title": "Самое срочное: PR 1254, переработанная вершина"}, {"state": "sent", "title": "PR 1203: тесты для старого кода, который никто не проверял"}]},
+  {"name": "Codex", "desk": false},
+  {"name": "Pi", "desk": true, "sent": 0, "tasks": [{"state": "next", "title": "Таблица переменных: страница против кода"}]},
+  {"name": "Hermes", "desk": true, "sent": 11, "tasks": [{"state": "sent", "title": "PR 1167 по списку проверки"}]},
+  {"name": "Claude", "desk": false},
+  {"name": "Antigravity", "desk": true, "sent": 10, "tasks": [{"state": "sent", "title": "Разметка: PR 1022"}]},
+  {"name": "dsh", "desk": true, "sent": 1, "tasks": [{"state": "sent", "title": "PR 1021 по списку проверки"}]}
+]}
