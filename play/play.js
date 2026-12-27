@@ -17,7 +17,7 @@
     }
     while (at) { const next = at.nextElementSibling; at.remove(); at = next; }
   };
-  const say = text => { if ($('line').textContent !== text) $('line').textContent = text; };
+  const say = (text, id = 'line') => { if ($(id).textContent !== text) $(id).textContent = text; };
   const look = async () => {
     if (!fresh.checked || document.hidden) return;
     try {
@@ -26,6 +26,7 @@
       const page = new DOMParser().parseFromString(await r.text(), 'text/html');
       for (const id of ['feed', 'older', 'bots', 'ops', 'tasks']) if ($(id)) sync($(id), page.getElementById(id));
       say(page.getElementById('line').textContent);
+      say(page.getElementById('weather').textContent, 'weather');
     } catch (e) {
       say('Город не отвечает. Проверьте, что play.py ещё работает.');
     }

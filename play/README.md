@@ -68,6 +68,9 @@ lists, forms and words instead of colours. New events are read aloud only when
 curl http://127.0.0.1:8230/now
 ```
 
+In a town with sites (`unitctl town site add`) the page, `/now` and `/state` also
+have the weather, one sentence on how the sites do: [../town](../town/).
+
 The page also shows the town on FreeUnit Ops. It reads the open board there,
 `town.json`, at most every 30 seconds and only while somebody looks. The board
 says who holds a task, not who is connected; a source of the format `fu-pulse/1`

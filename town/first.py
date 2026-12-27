@@ -163,8 +163,8 @@ def ask(question, default="", valid=lambda text: "", hidden=False):
 
 
 def free_ports(free, port):
-    """The first port from this one on that is free and has two free ones after it."""
-    return next(p for p in range(port, 65533) if free(p) and free(p + 1) and free(p + 2))
+    """The first port from this one on that is free and has three free ones after it."""
+    return next(p for p in range(port, 65532) if all(free(p + i) for i in range(4)))
 
 
 def wrong_name(text):

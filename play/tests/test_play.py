@@ -110,6 +110,16 @@ class Play(unittest.TestCase):
         self.assertEqual(self.call("/letter", {"id": second["letter"], "good": 0})[0], 303)
         self.assertEqual([t["title"] for t in self.state()["tasks"] if t["state"] == "free"], [second["task"]])
 
+    def test_the_weather_is_one_sentence_and_only_for_a_town_with_sites(self):
+        self.assertIsNone(self.state()["weather"])
+        self.assertNotIn("Погода", self.call("/")[1] + self.call("/now")[1])
+        with open(os.path.join(self.folder, "town.json"), "w", encoding="utf-8") as f:
+            json.dump({"sites": {"shop": {}}, "weather": 1}, f)          # nobody listens there
+        line = "Погода: нет данных. Сборщик трасс не отвечает."
+        self.assertIn(f'<p id="weather">{line}</p>', self.call("/")[1])
+        self.assertIn(f"\n{line}\n", self.call("/now")[1])
+        self.assertEqual(self.state()["weather"]["weather"], ["nodata"])
+
     def test_the_examples_start_and_stop(self):
         self.call("/examples", {"on": 1})
         end = time.time() + 20

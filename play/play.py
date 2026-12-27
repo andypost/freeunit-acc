@@ -29,12 +29,13 @@ from urllib.parse import parse_qs, urlencode
 from wsgiref.simple_server import WSGIRequestHandler, WSGIServer, make_server
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path[1:1] = [HERE, os.path.join(HERE, "..", "desk")]
+sys.path[1:1] = [HERE, os.path.join(HERE, "..", "desk"), os.path.join(HERE, "..", "town")]
 import bot  # noqa: E402
 import bots  # noqa: E402
 import desk  # noqa: E402
 import pulse  # noqa: E402
 import screen  # noqa: E402
+import weather  # noqa: E402
 
 PORT = 8230
 PULSE = "https://freeunit.andypost.dev/control/bot/town.json"
@@ -227,7 +228,7 @@ class Game:
                           "task": task, "sent": sent.get(name, 0), "runs": self.runs(name), "command": shlex.join(self.command(name))})
         found.sort(key=lambda b: ("works", "ready", "lost", "new", "away").index(b["state"]))
         return {"folder": self.folder, "bots": found, "tasks": [t for t in tasks if t["state"] != "done"] + [t for t in reversed(tasks) if t["state"] == "done"],
-                "ops": self.pulse.now(), "moves": moves[:SHOWN], "more": len(moves) > SHOWN, "examples": any(map(self.runs, EXAMPLES)),
+                "ops": self.pulse.now(), "weather": weather.look(self.folder), "moves": moves[:SHOWN], "more": len(moves) > SHOWN, "examples": any(map(self.runs, EXAMPLES)),
                 "brains": [{"name": n, "run": run, "here": shutil.which(n) is not None} for n, run in BRAINS.items()],
                 "python": sys.version.split()[0]}
 

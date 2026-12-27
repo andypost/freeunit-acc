@@ -47,6 +47,39 @@ States of `fu-share/1`: `opening`, `open`, `closed`, `failed`, and `nodata` when
 the holder is silent, so nobody knows. `requests` is `null` when unknown, `seen`
 is the last answer of the tunnel and `ago` the seconds since then.
 
+**The weather.** One sentence says how the sites do, on the screen of the player,
+in its `/now` and here:
+
+```sh
+curl http://127.0.0.1:8217/weather
+```
+
+```
+Погода: дождь и пробки. Сайт blog: 6 запросов за 5 минут, 1 ошибка, 3 медленных, обычный ответ 1,2 с.
+```
+
+FreeUnit makes an OpenTelemetry trace for each request, and `weather.py` counts
+them on this computer. The site itself is not changed. `?format=json` is for
+bots, format `fu-weather/1`.
+
+| Word | `weather` | When, in the last five minutes |
+|---|---|---|
+| ясно | `clear` | there were requests, and nothing of the below |
+| ветер | `wind` | the two processes of a site were busy for half of the last minute |
+| пробки | `jam` | 2 answers or more, and a tenth of all, took a second or longer |
+| дождь | `rain` | an answer with an error, 500 or higher |
+| гроза | `storm` | 2 errors or more, and a tenth of all answers |
+| нет данных | `nodata` | no requests were seen, or the counter does not answer |
+
+Only requests that PHP answered are counted, not pictures and styles. News comes
+up to 5 seconds late. FreeUnit 1.37.3 does not name the application of an answer
+without a body: redirects are not counted, and such errors are told apart, as
+"3 ошибки без названия сайта" (`unnamed_errors`). Of a trace the counter takes the name of the site, the
+status and the time; addresses of pages, browsers and visitors are dropped at
+once and nothing is written to the disk. Cookies, sign-ins and texts of SQL are
+not in these traces at all. The counter runs only in a town with sites, as an
+application of FreeUnit, `town-weather`, at the port of the desk + 3.
+
 **A desk on FreeUnit** for bots: `unitctl town setup` asks for the name of a
 first bot and, for those who were invited, the code of the public town. The
 code is checked with that town and kept in `~/.config/fu-desk/code`, where
