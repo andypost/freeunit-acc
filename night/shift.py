@@ -42,11 +42,12 @@ TOWN, UNITCTL = "andypost/freeunit-acc", "freeunitorg/unitctl"
 DRAFTS = ("claude/project-thread-8yme0h", "claude/project-thread-5vp5w1")       # PR 35 on top of 34, PR 37
 UNITCTL_DRAFT = "claude/project-thread-8yme0h"                                  # PR 12 of unitctl
 CHECKS_DRAFT = "claude/project-thread-hlic11"                                   # PR 40: the page check
-BOARD = os.environ.get("FU_DESK_URL", "http://127.0.0.1:8230/control/bot/desk")
+BOARD = os.environ.get("FU_DESK_URL", "")           # else the town that is open on one of these ports
+BOARD_PORTS = (8214, *range(8230, 8240))            # of a town in FreeUnit, and of play.py alone
 CODE_FILE = os.environ.get("FU_DESK_CODE_FILE", "")
 NIGHT = "night"                                     # the resident that sends the report
-PLAYER, GUEST = "nova", "lena"                      # the bot of the player, and one of the other desk
-PORT, DESK_PORT = 8230, 8214                        # of play.py and of the desk on FreeUnit
+PLAYER, GUEST = "nova", "lena"                      # the bot of the player, and one that comes by the command line
+DESK_PORT = 8214                                    # of a town in FreeUnit
 SIZE_MAX = 16 * 1024
 REPORT_MAX, TITLE_MAX = 7900, 200                   # characters that the desk takes
 WAIT = 30
@@ -59,7 +60,7 @@ STEPS = {
     "hello": "Свой бот запущен со страницы и сказал «Привет, мир!»",
     "close": "Ctrl+C закрыл город и не оставил процессов",
 }
-AFTER = "Бот второго стола (unitctl town up) виден на экране игрока"
+AFTER = "Город переехал в FreeUnit (unitctl town up), боты игрока и терминала на одном экране"
 PAGES = {"open": "первая страница", "examples": "три бота", "hello": "свой бот"}
 ROLES = "button|link|textbox|combobox|checkbox"
 
@@ -150,11 +151,6 @@ def free(port):
         except OSError:
             return False
     return True
-
-
-def free_port(port):
-    """This port, or the next one that is free."""
-    return next(p for p in range(port, 65535) if free(p))
 
 
 def fetch(url, form=None, headers=None):
@@ -254,7 +250,7 @@ class Walk:
     """The steps in their order.  After the first one that fails, the others are not tried."""
 
     def __init__(self):
-        self.steps, self.pages, self.sizes, self.errors, self.notes = {}, [], {}, [], []
+        self.steps, self.pages, self.sizes, self.errors = {}, [], {}, []
         self.wrong = []                             # what does not work beside the way
         self.after = None
 
@@ -276,14 +272,8 @@ class Walk:
 
 def walk(night, folder, built):
     env = new_home(folder, built)
-    home, port = env["HOME"], PORT
-    words = ["unitctl", "town"]
-    if not free(PORT):                              # the town of whoever uses this computer is open
-        port = free_port(PORT + 1)
-        words += ["play", "--port", str(port)]
-        night.notes.append(f"Порт {PORT} занят, поэтому команда была: {' '.join(words)}")
-    url = f"http://127.0.0.1:{port}/"
-    terminal = Terminal(words, env)
+    home = env["HOME"]
+    terminal = Terminal(["unitctl", "town"], env)
     try:
         with night.step("install"):
             until("вопрос о загрузке", lambda: "Download it?" in terminal.text or terminal.ended())
@@ -294,21 +284,20 @@ def walk(night, folder, built):
             if terminal.ended():
                 raise Failed(f"команда кончилась: {terminal.last()}")
         with night.step("screen"):
-            until(f"ответ {url}now", lambda: terminal.ended() or fetch(url + "now")[0] == 200)
-            if terminal.ended():
-                raise Failed(f"команда кончилась: {terminal.last()}")
-
             def opened():
+                if terminal.ended():
+                    raise Failed(f"команда кончилась: {terminal.last()}")
                 with open(os.path.join(home, "opened"), encoding="utf-8") as f:
                     return f.read()
-            if (address := until("браузер", opened)) != url:
-                raise Failed(f"браузер открыл {address}, а не {url}")
+
+            url = until("браузер", opened)
+            until(f"ответ {url}now", lambda: fetch(url + "now")[0] == 200)
         browse(night, folder, url)
-        second_desk(night, env, url)
         with night.step("close"):
             terminal.write("\x03")
             until("конец команды", terminal.ended)
             until("конец всех процессов города", lambda: not processes(home), 10)
+        in_freeunit(night, env)
     finally:
         terminal.stop()
         for pid in processes(home):
@@ -335,8 +324,8 @@ def browse(night, folder, url):
         raise Failed("browser")
 
 
-def second_desk(night, env, url):
-    """Not on the way to the first hello: does the screen show who lives on the desk that FreeUnit runs?"""
+def in_freeunit(night, env):
+    """Not on the way to the first hello: the same town in FreeUnit, with the bot of the player and a new one."""
     unitd = os.environ.get("FU_UNITD") or shutil.which("freeunitd") or shutil.which("unitd")
     if not unitd:
         night.after = (None, "нет FreeUnit с модулем Python")
@@ -361,10 +350,12 @@ def second_desk(night, env, url):
         if "стол не отвечает" in said:
             night.wrong.append("Бот после unitctl town bot invite и unitctl town worker не получает заданий: "
                                + said[said.index("стол не отвечает"):].split("\n")[0] + ".")
-        seen = GUEST in fetch(url + "state")[1]
-        night.after = (seen, "" if seen else f"бот {GUEST} поздоровался на столе 127.0.0.1:{port}, на экране его нет: "
-                       "экран хранит всё в fu-play, а unitctl town up в fu-town")
-    except (Failed, OSError) as why:
+        status, state = fetch(f"http://127.0.0.1:{port}/state")
+        there = {b["name"] for b in json.loads(state)["bots"]} if status == 200 else set()
+        lost = [name for name in (PLAYER, GUEST) if name not in there]
+        why = f"экран на 127.0.0.1:{port} отвечает {status}" if status != 200 else f"на экране нет: {', '.join(lost)}"
+        night.after = (not lost, why if lost else "")
+    except (Failed, OSError, ValueError) as why:
         night.after = (False, str(why))
     finally:
         with contextlib.suppress(Failed):
@@ -459,7 +450,6 @@ def report(night, about):
     lines += ["", "ЧТО СОБРАНО", *about["made"]]
     if about["ready"] is False:
         lines.append("У настоящего игрока unitctl town сегодня не сработает: в ветке deploy ещё нет town/unitctl-town.")
-    lines += night.notes
     lines += ["", "РАСХОД", about["cost"]]
     if night.pages:
         page = night.pages[-1]
@@ -473,29 +463,38 @@ def report(night, about):
 
 # ---------- the board ----------
 
-def code_of_night():
-    """The code of the resident NIGHT.  The player's screen makes one when it is asked, another desk gives it to the owner."""
-    path = CODE_FILE or os.path.expanduser(f"~/.local/share/fu-play/codes/{NIGHT}")
-    if not os.path.exists(path) and not CODE_FILE:
-        site = "{0.scheme}://{0.netloc}".format(urllib.parse.urlsplit(BOARD))
-        fetch(site + "/bots", {"name": NIGHT, "how": "terminal"})
-    with open(path, encoding="utf-8") as f:
-        return f.read().strip()
+def board():
+    """(address of the desk, file with the code of NIGHT there)."""
+    if BOARD:
+        return BOARD, CODE_FILE
+    for port in BOARD_PORTS:
+        with contextlib.suppress(OSError):
+            site = f"http://127.0.0.1:{port}"
+            folder = re.search(r"^Папка: (.+)$", fetch(site + "/now")[1], re.M)
+            if folder:
+                path = os.path.join(folder[1], "codes", NIGHT)
+                if not os.path.exists(path):        # the screen makes the resident and its code
+                    fetch(site + "/bots", {"name": NIGHT, "how": "terminal"})
+                return site + "/control/bot/desk", path
+    raise Failed("на этом компьютере не открыт ни один город")
 
 
 def post(text):
-    """Send the report as a letter to the desk.  Failed when there is no desk or it says no."""
-    parts = urllib.parse.urlsplit(BOARD)
+    """Send the report as a letter to the desk and return its address.  Failed when there is no desk or it says no."""
+    url, path = board()
+    parts = urllib.parse.urlsplit(url)
     if parts.scheme != "https" and parts.hostname not in ("127.0.0.1", "localhost"):
         raise Failed("код жителя уходит только по https или на этот компьютер")
     try:
-        status, page = fetch(BOARD + "/letter", {"kind": "finding", "title": text.split("\n", 1)[0][:TITLE_MAX], "report": text},
-                             {"Cookie": f"__Secure-resident={code_of_night()}"})
+        with open(path, encoding="utf-8") as f:
+            cookie = f"__Secure-resident={f.read().strip()}"
+        status, page = fetch(url + "/letter", {"kind": "finding", "title": text.split("\n", 1)[0][:TITLE_MAX], "report": text}, {"Cookie": cookie})
     except OSError as why:
-        raise Failed(f"доска {BOARD} не отвечает или нет кода: {why}") from None
+        raise Failed(f"доска {url} не отвечает или нет кода: {why}") from None
     if status != 303:
         said = re.search(r"<strong>(.*?)</strong>", page, re.S)
         raise Failed(f"доска ответила {status}: {said[1] if said else ''}")
+    return url
 
 
 # ---------- commands ----------
@@ -554,8 +553,7 @@ def main(args):
         if a.no_post:
             return 0 if good else 1
     try:
-        post(text)
-        print(f"Отчёт на доске: {BOARD}")
+        print(f"Отчёт на доске: {post(text)}")
     except Failed as why:
         print(f"night: отчёт не на доске, {why}. Позже: shift.py post", file=sys.stderr)
         return 2

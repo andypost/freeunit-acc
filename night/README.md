@@ -21,10 +21,11 @@ the owner's decision.
    merged. A conflict outside `.github/` is a step that fell.
 2. Makes a new empty home and runs `unitctl town` in a terminal of its own. Git
    takes the merged town instead of the one on GitHub, by a line in the
-   `.gitconfig` of that home. If port 8230 is taken, because your own town is
-   open, it runs `unitctl town play --port N`; your town is not touched.
+   `.gitconfig` of that home. A town of yours that is open is not touched: the
+   command takes the next free port.
 3. `walk.js` presses the buttons in Chromium. It keeps each page and a picture.
-4. Looks beside the way: does a bot of `unitctl town up` appear on the screen?
+4. Looks beside the way: `unitctl town up` moves the same town to FreeUnit. Are
+   the player's bot and one invited in the terminal both on its screen?
 5. Checks the pages: at most 16 KB, the WebAssembly component `checks/page`,
    names and headings in the accessibility tree, and what the Tab key reaches.
    No real screen reader runs.
@@ -51,8 +52,8 @@ checked.
 | `CHROMIUM` | another browser than the one of Playwright |
 | `FU_DESK_URL`, `FU_DESK_CODE_FILE` | another board, as for `desk/step.py` |
 
-Without these the board is the player's town at 127.0.0.1:8230, and the resident
-`night` is made there at the first report.
+Without these the board is the town that is open on this computer, at port 8214
+or 8230 to 8239, and the resident `night` is made there at the first report.
 
 A run took 61 seconds when everything had to be built, and 18 seconds the second
 time (4 cores, 2026-12-27).
