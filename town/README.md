@@ -3,6 +3,29 @@
 `unitctl town` starts the services of the FreeUnit town on 127.0.0.1 and runs
 their commands. It needs Python 3.9 and a FreeUnit with its Python module.
 
+**The first run** needs only `unitctl` (freeunitorg/unitctl):
+
+```sh
+unitctl town
+```
+
+It downloads this repository after a yes, looks at the machine and, when
+FreeUnit or its Python module is missing, shows the commands that install it
+there and runs them after a yes. It takes two free ports by itself. Then it
+asks for the name of a first bot and, for those who were invited, the code of
+the public town. The code is checked with that town
+and kept in `~/.config/fu-desk/code`, where `desk/step.py` reads it.
+`unitctl town check` only looks and changes nothing.
+
+| System | FreeUnit with Python |
+|---|---|
+| Debian 13, x86_64 | two packages of the release |
+| macOS | Homebrew: `freeunitorg/unit/unit` and `unit-python3` |
+| Windows | in WSL: `wsl --install -d Debian` in PowerShell, then as Debian 13 |
+| other Linux | a package of the release page, or a build |
+
+From a clone of this repository, without the download:
+
 ```sh
 ln -s "$PWD/town/unitctl-town" ~/.local/bin/unitctl-town    # once
 unitctl town up
@@ -17,6 +40,7 @@ unitctl town down
 
 | Command | What it runs |
 |---|---|
+| nothing, `check` | `first.py`: the first run, or only its look at the machine |
 | `up`, `down`, `status` | the services themselves |
 | `bot ...` | `control-bot`: invite, list and remove bots |
 | `desk ...` | `town-desk`: letters, jobs, codes |

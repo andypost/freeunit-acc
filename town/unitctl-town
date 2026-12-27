@@ -4,6 +4,9 @@
 `unitctl town ...` runs this file when it is in PATH (a link is enough).  It also
 works alone, as `unitctl-town ...`.
 
+  (no command)         the first run: check this machine, a few questions, then `up`;
+                       later it starts the town again, or shows what runs
+  check                what this machine has and what is missing; changes nothing
   up [--dir DIR] [--port N] [--user NAME] [--unitd FILE] [--inbox FILE]
                        start the desk, and /friends/ when this repository has it
   down                 stop them; letters, bots and settings stay in DIR
@@ -31,12 +34,13 @@ import json
 import os
 import pwd
 import re
-import shutil
 import signal
 import socket
 import subprocess
 import sys
 import time
+
+import first                            # beside this file, also when a link was called
 
 REPOSITORY = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 PORT = 8214
@@ -163,9 +167,9 @@ def free(port):
 
 
 def start_unitd(town, program):
-    program = program or shutil.which("unitd") or shutil.which("freeunitd")
+    program = program or first.find_unitd()
     if not program:
-        die("there is no unitd in PATH: install FreeUnit with its Python module, or give --unitd FILE")
+        die("there is no unitd here, see 'unitctl town check': install FreeUnit with its Python module, or give --unitd FILE")
     line = [program, "--control", "unix:" + town.settings["socket"], "--pid", town.path("unit", "unit.pid"),
             "--log", town.path("unit", "unit.log"), "--statedir", town.path("unit", "state"), "--tmpdir", town.path("unit")]
     if user := town.settings.get("user"):
@@ -346,7 +350,8 @@ def run(town, folder, file, args):
 def main(args):
     parser = argparse.ArgumentParser(prog="unitctl town", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--dir", default=os.environ.get("FU_TOWN_DIR") or os.path.expanduser("~/.local/share/fu-town"), help=argparse.SUPPRESS)
-    commands = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")
+    commands = parser.add_subparsers(dest="command", metavar="COMMAND")
+    commands.add_parser("check")
     for name in ("up", "down", "status"):
         one = commands.add_parser(name)
         one.add_argument("--dir", default=argparse.SUPPRESS, help="the folder of the town")
@@ -373,6 +378,14 @@ def main(args):
         run(town, *words[a.command], rest)
     if rest:
         parser.error(f"unknown: {' '.join(rest)}")
+    if a.command in (None, "check"):
+        if a.command:
+            return 0 if first.check(first.machine()) else 1
+        if town.settings and answers(town.settings["socket"]):
+            return status(town)
+        if town.settings:               # not the first run: start it as it was
+            return up(town, parser.parse_args(["up"]))
+        return first.setup(town.folder, free, os.path.realpath(__file__))
     if a.command == "up":
         return up(town, a)
     return {"down": down, "status": status}[a.command](town.made())
