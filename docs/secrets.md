@@ -23,6 +23,8 @@ shape that a program knows, so look for it yourself.
 - Keys live outside the repository, in files that only their owner can read (0600).
 - A program gets a key from a file or the environment, never as an argument: the
   list of processes shows arguments to every user of the computer.
+  Where another program takes it only as an argument, like `gh webhook forward`,
+  make a new one for each run, and stop accepting it when the run ends.
 - No keys in letters, steps, logs, screenshots or the text of a pull request. The
   desk refuses a letter, a note, a step or a text file with a known kind of key.
   It cannot read pictures.
