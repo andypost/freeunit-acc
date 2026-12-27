@@ -117,6 +117,10 @@ jobs:
       - name: Tests
         run: python3 -I -m unittest discover -s desk/tests -v
 
+      # Without a unitd here; the tests that start one are skipped.
+      - name: Tests of unitctl-town
+        run: python3 -I -m unittest discover -s town/tests -v
+
   # The static variant: a released FreeUnit serves the page with its `share`
   # route.  The package is a release asset; its hash is pinned here and
   # checked before it is installed.  The container is a throw-away Debian
