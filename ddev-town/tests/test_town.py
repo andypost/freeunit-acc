@@ -90,6 +90,26 @@ class Town(unittest.TestCase):
         self.assertEqual(found["fresh"]["status"], "not ready")
         self.assertEqual(self.ask("GET", "/p/fresh")[0], 200)
 
+    def test_password_stays_out_of_the_page(self):
+        (self.root / "ddev").write_text("""#!/bin/sh
+case "$1" in
+list) echo '{"raw":[]}';;
+describe) exit 1;;
+wp) [ "$3" = download ] || { echo "Admin password: s3cret-word"; exit 1; };;
+drush) echo "User password: s3cret-word"; exit 1;;
+esac
+""")
+        for kind in ("drupal", "wordpress"):
+            with self.subTest(kind):
+                self.ask("POST", "/new", f"name=my-{kind}&kind={kind}")
+                self.assertEqual(self.settle(f"my-{kind}"), "failed")
+                login = self.root / f"jobs/my-{kind}.login"
+                self.assertIn("s3cret-word", login.read_text())
+                self.assertEqual(login.stat().st_mode & 0o777, 0o600)
+                last = self.app.job(f"my-{kind}", output=True)["output"]
+                self.assertIn(str(login), last)
+                self.assertNotIn("s3cret-word", last)
+
     def test_docker_kind(self):
         found = json.loads(self.ask("GET", "/town.json")[1])["docker"]
         self.assertEqual(found, {"engine": "docker", "rootless": True})

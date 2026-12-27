@@ -8,10 +8,16 @@ mkdir "$folder"
 cd "$folder"
 name=$(basename "$folder")
 
-# The installers print a random admin password. Keep it out of the page.
+# The installers print a random admin password. The page shows what this script
+# prints, so their output goes only to a file that nobody else can read.
 keep_login() {
+    rm -f "$login"
     (umask 077; : > "$login")
-    "$@" > "$login" 2>&1 || { tail -n 20 "$login"; exit 1; }
+    "$@" > "$login" 2>&1 || {
+        echo "The installer failed. Its output is in $login"
+        echo "The file can hold the admin password, so this page does not show it."
+        exit 1
+    }
 }
 
 case $kind in
