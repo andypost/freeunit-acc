@@ -1,7 +1,7 @@
 # The yard: issues, pull requests and the bots on them
 
 ```sh
-python3 yard/yard.py          # http://127.0.0.1:8231/
+python3 yard/yard.py          # http://127.0.0.1:8241/
 ```
 
 One page shows which pull requests belong to one issue or direction, which waits

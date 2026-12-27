@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The yard of the town: which pull requests belong to which issue, which bots work on them, which reviews are missing.
 
-  python3 yard/yard.py [--port 8231] [--hook] [--forward OWNER/REPO]
+  python3 yard/yard.py [--port 8241] [--hook] [--forward OWNER/REPO]
 
 Without a flag it asks GitHub for the news by itself.  --hook takes them from a webhook, at /hook.
 --forward starts "gh webhook forward", which makes a real webhook in that repository while it runs.
@@ -291,7 +291,7 @@ class Quiet(WSGIRequestHandler):
 
 def main():
     p = argparse.ArgumentParser(description="Issues, pull requests and the bots on them.")
-    p.add_argument("--port", type=int, default=8231)
+    p.add_argument("--port", type=int, default=8241)
     p.add_argument("--folder", default=os.path.expanduser("~/.local/share/fu-yard"))
     p.add_argument("--plan", default=os.path.join(HERE, "plan.json"))
     p.add_argument("--desk", default="https://freeunit.andypost.dev/control/bot/town.json", help="where to read what the bots do now")
