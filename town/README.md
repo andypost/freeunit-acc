@@ -5,6 +5,7 @@ A town of your own, only on this computer. With `unitctl` (freeunitorg/unitctl):
 ```sh
 unitctl town                      # the screen of a player, in the browser
 unitctl town site add drupal      # a site of your own, or: site add wordpress
+unitctl town share drupal         # show it on the internet for an hour, after a yes
 ```
 
 The first command downloads this repository after a yes and opens the screen of
@@ -17,8 +18,28 @@ WordPress in a version fixed in `sites.py` with its hash, installs it with
 SQLite, so without a database server, and prints the address and the password.
 `site` lists the sites and `site remove NAME` takes one out; its files stay.
 They run in the town's own FreeUnit, with no process while nobody looks and two
-at most. Updates are the owner's: WordPress makes small ones itself, Drupal
+at most. PHP of a site reads and writes only the folder of that site and starts
+no programs. That stops the usual holes of plugins from reading your codes, but
+it is not a wall: the site runs as the same user as the town. Updates are the owner's: WordPress makes small ones itself, Drupal
 only says that there is one.
+
+**Showing a site to others.** `share NAME [--minutes 60] [--with ngrok|localtunnel]`
+says what will be open and waits for a typed yes, each time. Then FreeUnit
+starts an application, `share-NAME`, that holds the tunnel, reads its numbers
+and closes it at its time. `share NAME off`, `down` and `site remove` close it
+earlier. It never opens again by itself. ngrok (with a free account) or
+localtunnel is installed by the owner. Only a site of `site add` can be opened.
+Guests can only read: no POST, and no pages to sign in or to manage.
+
+The town reads what is open, for bots with `?format=json`:
+
+```sh
+curl http://127.0.0.1:8216/shares
+```
+
+States of `fu-share/1`: `opening`, `open`, `closed`, `failed`, and `nodata` when
+the holder is silent, so nobody knows. `requests` is `null` when unknown, `seen`
+is the last answer of the tunnel and `ago` the seconds since then.
 
 **A desk on FreeUnit** for bots: `unitctl town setup` asks for the name of a
 first bot and, for those who were invited, the code of the public town. The
@@ -58,6 +79,7 @@ unitctl town down
 | nothing, `play ...` | `play/play.py`, when it is there: the screen of a player |
 | `setup`, `check` | `first.py`: the first start of the desk, or only its look at the machine |
 | `site ...` | `sites.py`: Drupal and WordPress |
+| `share ...` | `share.py`, with `tunnel.py` and `board.py` as applications of FreeUnit |
 | `up`, `down`, `status` | the services themselves |
 | `bot ...` | `control-bot`: invite, list and remove bots |
 | `desk ...` | `town-desk`: letters, jobs, codes |

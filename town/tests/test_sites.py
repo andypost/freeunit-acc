@@ -8,6 +8,7 @@ import hashlib
 import importlib.machinery
 import importlib.util
 import io
+import json
 import os
 import subprocess
 import sys
@@ -52,7 +53,9 @@ class Alone(unittest.TestCase):
 @unittest.skipUnless(UNITD and not ROOT, "needs UNITD and an ordinary user")
 class Served(Case):
     FILES = {"index.php": '<?php echo "front ", $_SERVER["REQUEST_URI"];', "update.php": "<?php echo 'update';", "other.php": "<?php echo 'other';",
-             "core/a.css": "css", "core/a.module": "source", "sites/default/settings.php": "<?php // secret", "sites/default/files/.sqlite": "data"}
+             "core/a.css": "css", "core/a.module": "source", "sites/default/settings.php": "<?php // secret",
+             "core/install.php": "<?php echo json_encode([@file_get_contents(dirname(__DIR__, 2) . '/login'), @file_get_contents('/etc/passwd'),"
+                                 " function_exists('exec'), function_exists('proc_open'), (bool) tempnam(sys_get_temp_dir(), 'x'), ini_get('open_basedir')]);", "sites/default/files/.sqlite": "data"}
 
     def setUp(self):
         super().setUp()
@@ -89,6 +92,8 @@ class Served(Case):
         for path in ("/other.php", "/core/a.module", "/sites/default/settings.php", "/sites/default/files/.sqlite",
                      "/sites/default/files/%2esqlite", "/core/../sites/default/files/.sqlite"):
             self.assertEqual(self.get(path)[0], 404, path)
+        *seen, limit = json.loads(self.get("/core/install.php")[1])
+        self.assertEqual(seen, [False, False, False, False, True], limit)
         login = os.path.join(self.folder, "sites", "one", "login")
         self.assertEqual(os.stat(login).st_mode & 0o777, 0o600)
 

@@ -129,7 +129,9 @@ define('DB_HOST', '');
 define('DB_CHARSET', 'utf8mb4');
 define('DB_COLLATE', '');
 define('DB_PATH', dirname(__DIR__) . '/data/site.sqlite');
-define('WP_HOME', 'http://127.0.0.1:%d');
+// Https comes only through a tunnel that the owner opened (share.py), under the name of the tunnel.
+define('WP_HOME', ($_SERVER['HTTPS'] ?? '') === 'on' && preg_match('/^[a-z0-9.-]+$/', $_SERVER['HTTP_HOST'] ?? '')
+  ? 'https://' . $_SERVER['HTTP_HOST'] : 'http://127.0.0.1:%d');
 define('WP_SITEURL', WP_HOME);
 %s
 $table_prefix = 'wp_';
@@ -162,9 +164,18 @@ def install_wordpress(web, name, port):
 # ---------- the configuration of unitd ----------
 
 def application(web):
-    """Small for a small computer: no process while nobody looks, two at most."""
+    """Small for a small computer: no process while nobody looks, two at most.
+
+    A broken plugin can read the files of its site only, not the codes of the town or of its owner,
+    and starts no programs.  This is a first layer: the site is still the same user as the town.
+    """
+    folder = os.path.dirname(web)
+    temporary = os.path.join(folder, "tmp")
     return {"type": "php", "processes": {"max": 2, "spare": 0, "idle_timeout": 60}, "working_directory": web,
-            "options": {"admin": {"memory_limit": "256M"}},
+            "options": {"admin": {
+                "memory_limit": "256M", "open_basedir": ":".join(os.path.join(folder, d, "") for d in ("web", "data", "tmp")),
+                "sys_temp_dir": temporary, "upload_tmp_dir": temporary, "session.save_path": temporary,
+                "disable_functions": "exec,passthru,pcntl_exec,popen,proc_open,shell_exec,system"}},
             "targets": {"direct": {"root": web}, "index": {"root": web, "script": "index.php"}}}
 
 
@@ -200,6 +211,7 @@ class Sites:
         site, app, to = self.sites[name], "site-" + name, self.town.settings["socket"]
         if not isinstance(self.control.ask(to, "GET", "/config/routes")[1], dict):
             self.control.put(to, "/config/routes", {})
+        os.makedirs(self.town.path("sites", name, "tmp"), mode=0o700, exist_ok=True)
         self.control.put(to, f"/config/applications/{app}", application(self.web(name)))
         self.control.put(to, f"/config/routes/{app}", routes(site["kind"], self.web(name), app))
         self.control.put(to, f"/config/listeners/127.0.0.1:{site['port']}", {"pass": f"routes/{app}"})

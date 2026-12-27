@@ -27,7 +27,7 @@ RELEASES = "https://github.com/freeunitorg/freeunit/releases"
 SOURCE = "https://github.com/freeunitorg/freeunit#build-from-source"
 SBIN = ("/usr/sbin", "/usr/local/sbin", "/opt/unit/sbin", "/usr/local/bin", "/opt/homebrew/bin")     # often not in PATH
 PORT = 8214                             # where the search for a free one starts, as in unitctl-town
-AGENTS = ("claude", "codex", "gemini")
+AGENTS = ("claude", "codex", "gemini", "pi")
 PUBLIC = "https://freeunit.andypost.dev/control/bot/desk"      # as in desk/step.py
 CODE_FILE = "~/.config/fu-desk/code"                           # the same
 SECRET = re.compile(r"fu[a-z]_[0-9a-f]{64}")
@@ -162,9 +162,9 @@ def ask(question, default="", valid=lambda text: "", hidden=False):
         print(f"  {wrong}")
 
 
-def two_free(free, port):
-    """The first port from this one on that is free and has a free one after it."""
-    return next(p for p in range(port, 65534) if free(p) and free(p + 1))
+def free_ports(free, port):
+    """The first port from this one on that is free and has two free ones after it."""
+    return next(p for p in range(port, 65533) if free(p) and free(p + 1) and free(p + 2))
 
 
 def wrong_name(text):
@@ -281,7 +281,7 @@ def setup(folder, free, program):
         print("\nStopped. The town was not started.")
         return 1
 
-    port = two_free(free, PORT)
+    port = free_ports(free, PORT)
     if code := town("up", "--port", str(port)):
         return code
     if name:
