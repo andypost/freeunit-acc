@@ -23,10 +23,12 @@ port 80 must be free, and Traefik takes it. K3s brings the Gateway API itself.
 
     kubectl apply -k k3s-town/
     curl -H 'Host: town.localhost' http://127.0.0.1/
-    curl -H 'Host: town.localhost' 'http://127.0.0.1/map.json?in=town'
+    curl -H 'Host: town.localhost' 'http://127.0.0.1/map?in=town'
 
 In a browser: http://town.localhost/ . Only this machine can reach the port,
 see `hostIP` in `gateway.yaml`. The page has no password.
+It shows the names of machines and pods, so do not open it to others.
+`DESK_TOWN` in the environment is the name of the town in the map.
 
 Another app gets an address with an `HTTPRoute` whose `parentRefs` is
 `{name: town, namespace: town}`; `town.yaml` has an example. Remove everything

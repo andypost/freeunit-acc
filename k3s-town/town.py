@@ -2,17 +2,19 @@
 
 FreeUnit runs this app in the cluster, and the app only reads.
 GET /               the villages, for people and screen readers;  /?in=NAME one village
-GET /map.json       the same for bots, format fu-map/1;           /map.json?in=NAME
+GET /map       the same for bots, format fu-map/1;   /map?in=NAME
 Secrets, configuration and environment variables are not read or shown.
 """
 import html
 import json
+import os
 import time
 import urllib.error
 from urllib.parse import parse_qs, quote
 
 import kube
 
+TOWN = os.environ.get("DESK_TOWN", "freeunit")
 ROOM = 15_000                                       # bytes of one answer; some networks cut at 16 KB
 WORDS = {"works": "works", "starts": "starting", "trouble": "in trouble", "off": "switched off"}
 WORKLOADS = {"deployments": "deployment", "statefulsets": "statefulset", "daemonsets": "daemonset"}
@@ -107,7 +109,7 @@ def draw(raw):
         village["houses"].sort(key=lambda h: h["id"])
         states = [h["state"] for h in village["houses"]]
         village["state"] = next((s for s in ("trouble", "starts", "works") if s in states), "off")
-    return {"at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "nodes": nodes, "villages": town}
+    return {"at": int(time.time()), "nodes": nodes, "villages": town}
 
 
 def roads(raw, space):
@@ -153,7 +155,7 @@ def fit(items, size, room):
 
 def as_map(town, only=None):
     """The words of the engine of the town, the same form as in the yard."""
-    found = {"format": "fu-map/1", "source": "kubernetes", "at": town["at"], "left_out": 0}
+    found = {"format": "fu-map/1", "town": TOWN, "source": "kubernetes", "at": town["at"], "left_out": 0}
 
     def village(name):
         v = town["villages"][name]
@@ -198,7 +200,7 @@ def home_page(town):
             for n, v in town["villages"].items()]
     land = ", ".join(f"{e(n['name'])} {WORDS[n['state']]}" for n in town["nodes"][:20])
     return page("Town of the cluster", f"<p>Machines: {land}.</p><h2>Villages</h2>{listing(rows)}"
-                '<p><a href="/">Refresh</a>. <a href="/map.json">Same data as JSON</a></p>')
+                '<p><a href="/">Refresh</a>. <a href="/map">Same data as JSON</a></p>')
 
 
 def village_page(town, name):
@@ -210,7 +212,7 @@ def village_page(town, name):
         more = f", and {len(people) - 5} more" if len(people) > 5 else ""
         rows.append(f'<li>{title}, {e(h["kind"])}: {words(h)}.' + (f'<br>Residents: {"; ".join(people[:5])}{more}.' if people else "") + "</li>")
     return page(f"Village {name}", '<p><a href="/">All villages</a></p><h2>Houses</h2>' + (listing(rows) if rows else "<p>No houses here.</p>") +
-                f'<p><a href="/?in={quote(name)}">Refresh</a>. <a href="/map.json?in={quote(name)}">Same data as JSON</a></p>')
+                f'<p><a href="/?in={quote(name)}">Refresh</a>. <a href="/map?in={quote(name)}">Same data as JSON</a></p>')
 
 
 def application(environ, start_response):
@@ -224,7 +226,7 @@ def application(environ, start_response):
     only = parse_qs(environ.get("QUERY_STRING", "")).get("in", [None])[0]
     if environ["REQUEST_METHOD"] not in ("GET", "HEAD"):
         return reply("405 Method Not Allowed", "This town can only be looked at\n")
-    if path not in ("/", "/map.json"):
+    if path not in ("/", "/map"):
         return reply("404 Not Found", "Not found\n")
     try:
         town = look()
@@ -233,6 +235,6 @@ def application(environ, start_response):
         return reply("503 Service Unavailable", "No data: the cluster did not answer\n")
     if only is not None and only not in town["villages"]:
         return reply("404 Not Found", "No such village\n")
-    if path == "/map.json":
+    if path == "/map":
         return reply("200 OK", json.dumps(as_map(town, only)) + "\n", "application/json")
     return reply("200 OK", village_page(town, only) if only else home_page(town), "text/html")

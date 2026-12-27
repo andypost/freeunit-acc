@@ -147,6 +147,10 @@ class Map(unittest.TestCase):
                                   "rest": ("off", None), "alone": ("works", None)})
         self.assertEqual({v["name"]: (v["state"], v["houses"]) for v in town.as_map(self.town)["villages"]}, {"shop": ("trouble", 5), "empty": ("off", 0)})
 
+    def test_common_words(self):
+        found = town.as_map(self.town)
+        self.assertEqual((found["format"], found["town"], found["source"], type(found["at"])), ("fu-map/1", "freeunit", "kubernetes", int))
+
     def test_roads(self):
         found = town.as_map(self.town, "shop")
         self.assertEqual(found["roads"], [{"from": "shop/httproute/shop", "to": "shop/deployment/web", "service": "front", "host": "shop.example"}])
@@ -174,7 +178,7 @@ class Map(unittest.TestCase):
             got = []
             town.application({"REQUEST_METHOD": method, "PATH_INFO": path, "QUERY_STRING": query}, lambda s, h: got.append(s[:3]))
             return got[0]
-        self.assertEqual([ask("/"), ask("/map.json", "in=shop"), ask("/", "in=none"), ask("/x"), ask("/", method="POST")], ["200", "200", "404", "404", "405"])
+        self.assertEqual([ask("/"), ask("/map", "in=shop"), ask("/", "in=none"), ask("/x"), ask("/", method="POST")], ["200", "200", "404", "404", "405"])
 
 
 if __name__ == "__main__":
