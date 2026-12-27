@@ -128,8 +128,8 @@ class Look(unittest.TestCase):
         self.assertIn("wsl --install", lines(wsl=True))
         self.assertNotIn("wsl", lines())
 
-    def test_the_ports_are_two_free_ones_in_a_row(self):
-        self.assertEqual(first.two_free(lambda port: port not in (8215, 8217), 8214), 8218)
+    def test_the_ports_are_three_free_ones_in_a_row(self):
+        self.assertEqual(first.free_ports(lambda port: port not in (8216, 8218), 8214), 8219)
 
     def test_nothing_is_installed_without_a_yes(self):
         ran = mock.Mock(return_value=mock.Mock(returncode=0))

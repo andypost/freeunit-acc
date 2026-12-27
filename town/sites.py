@@ -129,7 +129,9 @@ define('DB_HOST', '');
 define('DB_CHARSET', 'utf8mb4');
 define('DB_COLLATE', '');
 define('DB_PATH', dirname(__DIR__) . '/data/site.sqlite');
-define('WP_HOME', 'http://127.0.0.1:%d');
+// Https comes only through a tunnel that the owner opened (share.py), under the name of the tunnel.
+define('WP_HOME', ($_SERVER['HTTPS'] ?? '') === 'on' && preg_match('/^[a-z0-9.-]+$/', $_SERVER['HTTP_HOST'] ?? '')
+  ? 'https://' . $_SERVER['HTTP_HOST'] : 'http://127.0.0.1:%d');
 define('WP_SITEURL', WP_HOME);
 %s
 $table_prefix = 'wp_';

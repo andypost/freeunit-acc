@@ -20,6 +20,7 @@ works alone, as `unitctl-town ...`.
                        invite NAME first
   play [ARGUMENTS]     the screen of a player (play/play.py); it needs no FreeUnit
   site                 the sites of this town; `site add drupal`, `site add wordpress`, `site remove NAME`
+  share NAME           opens a site to the internet for an hour, after a yes; `share NAME off` closes it
   step KIND [TEXT]     tell the desk what an agent does now
 
 `up` starts its own unitd.  With `unitctl -s ADDRESS town up` it uses the running
@@ -28,7 +29,7 @@ takes only those away.
 
 DIR is $FU_TOWN_DIR, else ~/.local/share/fu-town.  Its jobs.json and tasks.json
 are the lists that the owner writes (docs/dispatch.md).  The services listen on
-127.0.0.1 only: the desk on --port (8214), /friends/ on the next one.
+127.0.0.1 only: the desk on --port (8214), /friends/ and /shares on the next two.
 """
 
 import argparse
@@ -45,6 +46,7 @@ import time
 import webbrowser
 
 import first                            # beside this file, also when a link was called
+import share
 import sites
 
 REPOSITORY = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
@@ -128,6 +130,7 @@ class Town:
         found = {"town-desk": ("desk", "desk", "/control/bot/desk", port)}
         if os.path.exists(os.path.join(REPOSITORY, "friends", "friends.py")):
             found["town-friends"] = ("friends", "friends", "/friends/", port + 1)
+        found["town-shares"] = ("town", "board", "/shares", port + 2)
         return found
 
     def environment(self):
@@ -136,7 +139,7 @@ class Town:
         return {"CONTROL_BOT_DB": self.path("data", "bots.db"), "CONTROL_BOT_STATE": self.path("state.json"),
                 "DESK_JOBS": self.path("jobs.json"), "DESK_TASKS": self.path("tasks.json"),
                 "DESK_SITE": f"127.0.0.1:{port}", "DESK_INBOX": self.settings.get("inbox", ""),
-                "DESK_BUS": self.path("bus", "bus.log"),
+                "DESK_BUS": self.path("bus", "bus.log"), "SHARES": self.path("shares"),
                 "FRIENDS_DB": self.path("data", "friends.db"), "FRIENDS_SITE": f"http://127.0.0.1:{port + 1}"}
 
     def application(self, folder, module):
@@ -261,6 +264,7 @@ def up(town, a):
                 raise RuntimeError(f"http://127.0.0.1:{port}{path} answers {code or 'nothing'}, see the log of unitd")
         for name in settings.get("sites", {}):
             sites.Sites(town, CONTROL).start(name)
+        share.Shares(town, CONTROL).close_all()     # after a crash unitd still has them; a new start needs a new yes
     except (RuntimeError, OSError) as why:
         take_away(town)
         die(f"{why}; everything was taken back")
@@ -311,6 +315,7 @@ def down(town):
     if not answers(town.settings["socket"]):
         print("the town is down already")
         return
+    share.Shares(town, CONTROL).close_all()
     take_away(town)
     print(f"the town is down; its files stay in {town.folder}")
 
@@ -356,15 +361,25 @@ def site(town, words, parser):
         if not first.ready(first.machine(), php=True):
             return 1
         if not (town.settings and answers(town.settings["socket"])):
-            if up(town, parser.parse_args(["up", *([] if town.settings else ["--port", str(first.two_free(free, PORT))])])):
+            if up(town, parser.parse_args(["up", *([] if town.settings else ["--port", str(first.free_ports(free, PORT))])])):
                 return 1
             print()
         return sites.Sites(town, CONTROL).add(words[1], (words[2:] or words[1:2])[0])
     if words[0] == "remove" and len(words) == 2:
         if not answers(town.made().settings["socket"]):
             die("the town is down, run 'up' first")
+        share.Shares(town, CONTROL).forget(words[1])
         return sites.Sites(town, CONTROL).remove(words[1])
     parser.error("use: site | site add drupal|wordpress [NAME] | site remove NAME")
+
+
+def share_site(town, a):
+    shares = share.Shares(town.made(), CONTROL)
+    if not a.name:
+        return shares.show()
+    if not answers(town.settings["socket"]):
+        die("the town is down, run 'up' first")
+    return shares.off(a.name) if a.off else shares.open(a.name, getattr(a, "with"), a.minutes)
 
 
 def code_file(town, name):
@@ -400,11 +415,16 @@ def main(args):
     commands.add_parser("check")
     commands.add_parser("site").add_argument("words", nargs="*")
     commands.add_parser("play", add_help=False)
+    one = commands.add_parser("share")
+    one.add_argument("name", nargs="?")
+    one.add_argument("off", nargs="?", choices=["off"])
+    one.add_argument("--with", choices=list(share.tunnel.KINDS), help="the service of the tunnel; without it, the first that is installed")
+    one.add_argument("--minutes", type=int, default=60)
     for name in ("setup", "up", "down", "status"):
         one = commands.add_parser(name)
         one.add_argument("--dir", default=argparse.SUPPRESS, help="the folder of the town")
         if name == "up":
-            one.add_argument("--port", type=int, help=f"of the desk; /friends/ has the next one (default {PORT})")
+            one.add_argument("--port", type=int, help=f"of the desk; /friends/ and /shares have the next two (default {PORT})")
             one.add_argument("--user", help="for root: the user of the services")
             one.add_argument("--unitd", help="the program unitd, when it is not in PATH")
             one.add_argument("--inbox", help="tools/inbox of freeunit-harness, which 'desk accept' needs")
@@ -430,9 +450,11 @@ def main(args):
         parser.error(f"unknown: {' '.join(rest)}")
     if a.command == "check":
         return 0 if first.check(first.machine()) else 1
-    if a.command == "site":
+    if a.command in ("site", "share"):
+        if rest:
+            parser.error(f"unknown: {' '.join(rest)}")
         try:
-            return site(town, a.words, parser)
+            return site(town, a.words, parser) if a.command == "site" else share_site(town, a)
         except sites.Failed as why:
             die(why)
     if a.command == "setup":
