@@ -1,0 +1,15 @@
+{
+  "listeners": {
+    "127.0.0.1:8240": {
+      "pass": "applications/town"
+    }
+  },
+  "applications": {
+    "town": {
+      "type": "python",
+      "path": "/path/to/ddev-town/",
+      "module": "wsgi",
+      "processes": 2
+    }
+  }
+}
