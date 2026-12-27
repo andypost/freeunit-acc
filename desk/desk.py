@@ -680,19 +680,23 @@ def renew(db, name, job):
                (int(time.time()) + term(name), name, job))
 
 
+# A job of an own list may have the id of a task of the pool.  Its mark is in the same table, but only a holder has
+# a term, so the pool looks only at the rows with "until".
+
 def holder(db, job):
-    return db.execute("SELECT name, until FROM takes WHERE task = ? AND end IS NULL", (job,)).fetchone()
+    return db.execute("SELECT name, until FROM takes WHERE task = ? AND end IS NULL AND until IS NOT NULL", (job,)).fetchone()
 
 
 def closed(db, job):
     """A holder reported on it, and the report was not refused."""
-    return db.execute("SELECT 1 FROM takes JOIN letters ON letters.id = takes.letter WHERE takes.task = ? AND letters.state != 'refused'",
-                      (job,)).fetchone() is not None
+    return db.execute("SELECT 1 FROM takes JOIN letters ON letters.id = takes.letter WHERE takes.task = ? AND takes.until IS NOT NULL "
+                      "AND letters.state != 'refused'", (job,)).fetchone() is not None
 
 
 def left(db, job):
     """Why the last holder put it back, and the last note that any holder left."""
-    last = db.execute("SELECT name, why FROM takes WHERE task = ? AND end IS NOT NULL ORDER BY end DESC, id DESC LIMIT 1", (job,)).fetchone()
+    last = db.execute("SELECT name, why FROM takes WHERE task = ? AND until IS NOT NULL AND end IS NOT NULL "
+                      "ORDER BY end DESC, id DESC LIMIT 1", (job,)).fetchone()
     note = db.execute("SELECT name, note FROM takes WHERE task = ? AND note != '' ORDER BY id DESC LIMIT 1", (job,)).fetchone()
     return {**({"back_from": last["name"], "why": last["why"]} if last and last["why"] else {}),
             **({"note_from": note["name"], "note": note["note"]} if note else {})}

@@ -11,7 +11,7 @@ from contextlib import closing
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from test_dispatch import Desk, desk  # noqa: E402
+from test_dispatch import Desk, desk, job  # noqa: E402
 
 
 def task(name, **more):
@@ -117,6 +117,22 @@ class Pool(Desk):
             json.dump({"tasks": [task(f"t{n}", one=True) for n in range(desk.BATCH + 1)]}, f)
         taken = [self.post(self.muse, f"t{n}")[0] for n in range(desk.BATCH + 1)]
         self.assertEqual(taken, [303] * desk.BATCH + [422])
+
+    def test_a_job_of_an_own_list_with_the_same_id_is_apart_from_the_pool(self):
+        self.lists({"muse": [job("one")], "dot": []})
+        self.assertEqual(self.post(self.muse)[0], 303)
+        self.assertNotIn("until", self.pool("dot", self.dot)["one"])
+        self.assertEqual(self.post(self.dot)[0], 303)
+        self.assertEqual(self.post(self.muse, back="1")[0], 303)
+        self.assertIn("until", self.pool("dot", self.dot)["one"], "the mark of muse is gone, the task of dot stays")
+        self.assertEqual(self.post(self.dot, back="1", why="limit")[0], 303)
+
+        self.post(self.muse)
+        self.assertIsNotNone(self.send(self.muse, "one"))
+        self.assertEqual(self.pool("dot", self.dot)["one"]["back_from"], "dot", "not muse, who had no task of the pool")
+        self.assertEqual(self.post(self.dot)[0], 303)
+        self.assertIsNotNone(self.send(self.dot, "one"))
+        self.assertEqual(self.pool("dot", self.dot), {})
 
     def test_a_guest_reads_neither_the_pool_nor_the_note(self):
         self.post(self.muse)
