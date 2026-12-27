@@ -99,6 +99,8 @@ class With(Case):
         self.assertIn("up, http", self.up())
         self.assertIn("up already", self.town("up", good=False))
         self.assertTrue(self.town("bot", "invite", "pia").startswith("fui_"))
+        with open(os.path.join(self.folder, "jobs.json"), encoding="utf-8") as f:
+            self.assertEqual(json.load(f)["bots"]["pia"], [])       # else the desk has no page for it
         with open(os.path.join(self.folder, "jobs.json"), "w") as f:
             json.dump({"rules": "", "bots": {"pia": [{"id": "p1", "title": "The first job", "do": "Look."}]}}, f)
         self.assertEqual(self.get("/control/bot/job/pia?format=json")[0], 200)
