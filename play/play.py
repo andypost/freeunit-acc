@@ -6,6 +6,10 @@
 It serves the real desk (desk/desk.py) with a database and tasks of its own, only on 127.0.0.1, so whoever
 uses this computer is the owner here.  Of the town on the internet it only reads the open board (pulse.py).
 bot.py is the resident.
+
+FreeUnit can run it too, as a Python application, module "play", one process with a few threads: then
+"application" below is the town of FU_PLAY_FOLDER at http://127.0.0.1:FU_PLAY_PORT/, and CONTROL_BOT_DB,
+DESK_JOBS and DESK_TASKS name its files as for the desk.  It takes the place of the desk, not a place beside it.
 """
 
 import argparse
@@ -35,6 +39,8 @@ import screen  # noqa: E402
 PORT = 8230
 PULSE = "https://freeunit.andypost.dev/control/bot/town.json"
 BOT = os.path.join(HERE, "bot.py")
+# Inside FreeUnit sys.executable can be unitd.
+PYTHON = sys.executable if os.path.basename(sys.executable or "").startswith("python") else shutil.which("python3") or "python3"
 SHOWN = 15                                          # moves that are read for one page; fewer may fit
 ONLINE, BUSY = 20, 400                              # seconds without a word: a free bot is away, one with a task is lost
 BODY_MAX = 100_000
@@ -63,13 +69,16 @@ def save(path, value):
 
 
 class Game:
-    def __init__(self, folder, port, source=""):
+    def __init__(self, folder, port, source="", files=None):
+        """files: DB, JOBS and TASKS of a town that has them elsewhere; else they are in the folder."""
         self.pulse = pulse.Pulse(source)
         self.folder, self.port = os.path.abspath(folder), port
         self.codes = os.path.join(self.folder, "codes")
         os.makedirs(self.codes, mode=0o700, exist_ok=True)
-        bots.DB = os.path.join(self.folder, "bots.db")
-        desk.JOBS, desk.TASKS = os.path.join(self.folder, "jobs.json"), os.path.join(self.folder, "tasks.json")
+        files = files or {}
+        bots.DB = files.get("DB") or os.path.join(self.folder, "bots.db")
+        desk.JOBS = files.get("JOBS") or os.path.join(self.folder, "jobs.json")
+        desk.TASKS = files.get("TASKS") or os.path.join(self.folder, "tasks.json")
         desk.SITE = f"127.0.0.1:{port}"
         self.lock = threading.Lock()                # of the two files and of self.running
         self.contact = {}                           # name: when it last asked the desk for anything
@@ -78,6 +87,7 @@ class Game:
             save(desk.JOBS, {"rules": RULES, "bots": {}})
         if not os.path.exists(desk.TASKS):
             save(desk.TASKS, {"tasks": []})
+        if not desk.tasks():
             self.new_round()
 
     # ---------- what the player does ----------
@@ -85,11 +95,12 @@ class Game:
     def add_tasks(self, make):
         with self.lock:
             with open(desk.TASKS, encoding="utf-8") as f:
-                tasks = json.load(f)["tasks"]
-            number = 1 + max([int(t["id"].rpartition("-")[2]) for t in tasks], default=0)
+                file = json.load(f)
+            tasks = file["tasks"]
+            number = 1 + max([int(n[1]) for t in tasks if (n := re.fullmatch(r"(?:play-[a-z]+|own)-([0-9]+)", t["id"]))], default=0)
             tasks += [{"id": id_, "title": title, "do": do, "minutes": 5, "done_when": "Отчёт отправлен.", "one": True}
                       for id_, title, do in make(number)]
-            save(desk.TASKS, {"tasks": tasks})
+            save(desk.TASKS, file)
 
     def new_round(self):
         self.add_tasks(lambda n: [(f"play-{kind}-{n}", *text) for kind, text in STARTER.items()])
@@ -107,7 +118,14 @@ class Game:
         with self.lock:
             path = os.path.join(self.codes, name)
             if not os.path.exists(path):
-                self.owner("bots.py", "invite", name, "999d")
+                # The owner may have invited it already.  A new code would shut out who uses the present one.
+                with closing(bots.database()) as db:
+                    there = db.execute("SELECT codes.code FROM contributors LEFT JOIN codes USING (invite) WHERE name = ?", (name,)).fetchone()
+                    db.execute("COMMIT")
+                if there and there["code"]:
+                    raise Refused(f"Бот {name} уже есть в этом городе, и его код хранится не здесь. Выберите другое имя.")
+                if not there:
+                    self.owner("bots.py", "invite", name, "999d")
                 code = self.owner("desk.py", "code", name)
                 with open(path, "w", encoding="utf-8") as f:
                     f.write(code)
@@ -120,7 +138,7 @@ class Game:
     def owner(self, program, *args):
         """A command of the owner of the desk, as on the server.  Return what it prints."""
         env = {**os.environ, "CONTROL_BOT_DB": bots.DB, "DESK_JOBS": desk.JOBS, "DESK_TASKS": desk.TASKS}
-        run = subprocess.run([sys.executable, os.path.join(HERE, "..", "desk", program), *args], env=env, capture_output=True, text=True)
+        run = subprocess.run([PYTHON, os.path.join(HERE, "..", "desk", program), *args], env=env, capture_output=True, text=True)
         if run.returncode:
             raise Refused(f"Стол не принял имя {args[1]}: {run.stderr.strip()}")
         return run.stdout
@@ -141,7 +159,7 @@ class Game:
         with self.lock:
             if name in self.running and self.running[name].poll() is None:
                 raise Refused(f"{name} уже работает. Сначала остановите его.")
-            self.running[name] = subprocess.Popen(self.command(name, sys.executable) + (["--run", BRAINS[brain]] if brain else []),
+            self.running[name] = subprocess.Popen(self.command(name, PYTHON) + ["--with", str(os.getpid())] + (["--run", BRAINS[brain]] if brain else []),
                                                   stdin=subprocess.DEVNULL)
 
     def stop(self, names):
@@ -180,30 +198,33 @@ class Game:
 
     def state(self, before=0):
         """Everything of the page.  before: only moves with a smaller number."""
-        all_, now = desk.tasks(), time.time()
+        file, now = desk.job_file(), time.time()
+        pool = desk.pool()
+        titles = {**{i: t["title"] for i, t in desk.tasks().items()}, **{j["id"]: j["title"] for jobs in file["bots"].values() for j in jobs}}
         with closing(desk.database()) as db:
-            holders = {r["task"]: r["name"] for r in db.execute("SELECT task, name FROM takes WHERE end IS NULL")}
+            held = db.execute("SELECT task, name FROM takes WHERE end IS NULL ORDER BY id DESC").fetchall()
             closed = {r["task"]: r["name"] for r in db.execute(
                 "SELECT takes.task, takes.name FROM takes JOIN letters ON letters.id = letter WHERE state != 'refused'")}
             sent = {r["name"]: r["n"] for r in db.execute("SELECT name, count(*) AS n FROM letters WHERE state != 'refused' GROUP BY name")}
             moves = [{"n": r["n"], "at": int(r["time"]), "what": r["what"], "bot": r["name"], "kind": r["kind"], "to": r["peer"],
-                      "task": all_.get(r["task"], {}).get("title", r["task"]), "text": r["said"] or r["text"], "letter": r["letter"],
+                      "task": titles.get(r["task"], r["task"]), "text": r["said"] or r["text"], "letter": r["letter"],
                       "long": (r["report"] or "") not in ("", r["said"], bot.signed(r["said"] or "", r["task"])), "waits": r["what"] == "send" and r["state"] == "waiting"}
                      for r in db.execute("SELECT moves.*, report, state, coalesce(letters.text, notes.text) AS said "
                                          "FROM moves LEFT JOIN letters ON letters.id = moves.letter LEFT JOIN notes ON notes.id = moves.note "
                                          "WHERE ? = 0 OR n < ? ORDER BY n DESC LIMIT ?", (before, before, SHOWN + 1))]
             db.execute("COMMIT")
+        holders = {r["task"]: r["name"] for r in held}
         tasks = [{"title": t["title"], "state": "done" if i in closed else "taken" if i in holders else "free",
-                  "bot": closed.get(i) or holders.get(i, ""), "starter": bool(bot.STARTER.fullmatch(i))} for i, t in all_.items()]
-        holding = {name: all_[task]["title"] for task, name in holders.items() if task in all_}
+                  "bot": closed.get(i) or holders.get(i, ""), "starter": bool(bot.STARTER.fullmatch(i))} for i, t in pool.items()]
+        holding = {r["name"]: titles.get(r["task"], r["task"]) for r in held}
         found = []
-        for name in desk.job_file()["bots"]:
+        for name in file["bots"]:
             task, seen = holding.get(name, ""), self.contact.get(name)
             here = seen is not None and now - seen < (BUSY if task else ONLINE)
             found.append({"name": name, "state": ("works" if here else "lost") if task else "ready" if here else "new" if seen is None and name not in sent else "away",
                           "task": task, "sent": sent.get(name, 0), "runs": self.runs(name), "command": shlex.join(self.command(name))})
         found.sort(key=lambda b: ("works", "ready", "lost", "new", "away").index(b["state"]))
-        return {"bots": found, "tasks": [t for t in tasks if t["state"] != "done"] + [t for t in reversed(tasks) if t["state"] == "done"],
+        return {"folder": self.folder, "bots": found, "tasks": [t for t in tasks if t["state"] != "done"] + [t for t in reversed(tasks) if t["state"] == "done"],
                 "ops": self.pulse.now(), "moves": moves[:SHOWN], "more": len(moves) > SHOWN, "examples": any(map(self.runs, EXAMPLES)),
                 "brains": [{"name": n, "run": run, "here": shutil.which(n) is not None} for n, run in BRAINS.items()],
                 "python": sys.version.split()[0]}
@@ -306,6 +327,24 @@ class Game:
         if environ["PATH_INFO"].startswith(desk.JOB) and (name := desk.signed_in(environ)):
             self.contact[name] = time.time()
         return desk.application(environ, start)
+
+
+def from_environment():
+    """The town that FreeUnit runs."""
+    env = os.environ
+    os.umask(0o077)
+    return Game(env["FU_PLAY_FOLDER"], int(env.get("FU_PLAY_PORT", PORT)), env.get("FU_PLAY_PULSE", PULSE),
+                {"DB": env.get("CONTROL_BOT_DB"), "JOBS": env.get("DESK_JOBS"), "TASKS": env.get("DESK_TASKS")})
+
+
+def application(environ, start_response):
+    with application.lock:
+        if application.game is None:
+            application.game = from_environment()
+    return application.game.application(environ, start_response)
+
+
+application.lock, application.game = threading.Lock(), None
 
 
 class Server(ThreadingMixIn, WSGIServer):

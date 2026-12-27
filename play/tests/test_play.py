@@ -185,6 +185,37 @@ class Play(unittest.TestCase):
         self.assertIn("&lt;script&gt;x", found)
         self.assertNotIn("<script>x", found)
 
+    def test_a_town_that_has_its_files_elsewhere(self):
+        """The files of "unitctl town": a list of one bot, a task that is not of the pool, a bot with a code of its own."""
+        data = os.path.join(self.folder, "town", "data")
+        os.makedirs(data)
+        files = {"DB": os.path.join(data, "bots.db"), "JOBS": os.path.join(data, "j.json"), "TASKS": os.path.join(data, "t.json")}
+        play.save(files["JOBS"], {"rules": "", "bots": {"old": [{"id": "x1", "title": "Из списка", "do": "."}]}, "kept": 1})
+        play.save(files["TASKS"], {"tasks": [{"id": "open", "title": "Общее", "do": ".", "minutes": 1, "done_when": "."}], "kept": 1})
+        env = {"FU_PLAY_FOLDER": os.path.join(self.folder, "town"), "FU_PLAY_PORT": str(self.game.port), "FU_PLAY_PULSE": "",
+               "CONTROL_BOT_DB": files["DB"], "DESK_JOBS": files["JOBS"], "DESK_TASKS": files["TASKS"]}
+        with mock.patch.dict(os.environ, env), mock.patch.object(play.application, "game", None):
+            self.server.set_app(play.application)
+            self.call("/round", {})
+            self.game = play.application.game
+        self.server.set_app(self.game.application)
+        self.assertIn(f"Папка: {env['FU_PLAY_FOLDER']}\n", self.call("/now")[1])
+        self.assertEqual(self.state()["folder"], env["FU_PLAY_FOLDER"])
+        for file in ("JOBS", "TASKS"):
+            with open(files[file]) as f:
+                self.assertEqual(json.load(f)["kept"], 1)
+        self.assertNotIn("Общее", [t["title"] for t in self.state()["tasks"]])
+        self.game.owner("bots.py", "invite", "old")
+        self.finish(self.bot("old"))                # invited, without a code: it gets one
+        self.assertEqual(self.state()["bots"][0]["sent"], len(play.STARTER))
+        os.remove(os.path.join(self.game.codes, "old"))
+        self.assertEqual(self.call("/bots", {"name": "old"})[0], 422)
+
+    def test_a_bot_ends_with_the_game_that_started_it(self):
+        self.call("/bots", {"name": "muse"})
+        run = subprocess.run([*self.game.command("muse", sys.executable), "--with", "1"], timeout=20, capture_output=True)
+        self.assertEqual(run.returncode, 0)
+
     def test_the_pulse_of_another_town(self):
         hand = [{"job": "a", "title": "Старое", "state": "sent"}, {"job": "b", "title": "PR <7>", "state": "taken"}]
         town = {"format": "fu-town/1", "bots": [{"name": "far", "hand": hand}, {"name": "calm", "hand": []}]}

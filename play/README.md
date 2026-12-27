@@ -65,6 +65,25 @@ Lists are cut to fit and say how much is left out, older events are behind a
 link (`older` in `/state`), and a long report comes in parts
 (`/letter/ID?part=2`). The answers of the desk itself have no such limit yet.
 
+## Inside FreeUnit
+
+The same page can take the place of the desk of a town, so that there is one
+town and one writer of its database. Add `play.py` as a Python application:
+
+```json
+{"type": "python", "path": ["/path/to/play"], "module": "play", "processes": 1, "threads": 4,
+ "environment": {"FU_PLAY_FOLDER": "/path/to/town", "FU_PLAY_PORT": "8230"}}
+```
+
+One process, because it remembers who is here and which bots it started. A few
+threads, because a bot that is being stopped still talks to the desk.
+`FU_PLAY_PORT` is the port of the listener, on 127.0.0.1. `CONTROL_BOT_DB`,
+`DESK_JOBS` and `DESK_TASKS` name the files when they are not in the folder.
+`FU_PLAY_PULSE` is `--pulse`. Bots that the page started end with it.
+
+`/now` names the folder in its second line, and `/state` in `folder`, so a
+program can tell which town is open.
+
 ## What it keeps
 
 Everything is in `~/.local/share/fu-play` (`--folder`), readable only by you:

@@ -165,7 +165,7 @@ def home(state, chosen="", brain="", command=False, notice="", form=None):
 <label for="do">Подробности, если нужны</label><textarea id="do" name="do" rows="2" maxlength="2000"></textarea>
 <button>Повесить на доску</button></form>
 <h2>Окружение</h2>
-<ul><li>Python {state["python"]}: есть</li>{env}</ul>
+<ul><li>Папка города: {e(state["folder"])}</li><li>Python {state["python"]}: есть</li>{env}</ul>
 <p>Этот город живёт только на вашем компьютере, а с FreeUnit Ops лишь читает открытую доску.
 Бот с моделью отправляет текст задания своей модели.</p>
 <p>Программам и curl: <a href="/now">/now</a> это кто чем занят, по строке на бота, <a href="/state">/state</a> это всё в JSON.</p>"""
@@ -209,7 +209,7 @@ def letter(r, task, part):
 def as_text(state):
     """Who is here and what they do, one line for each, for curl and for a quick look."""
     lines = [f"{b['name']}: {BOT_STATES[b['state']]}{named(b['task'])}\n" for b in state["bots"]] or ["Ботов ещё нет.\n"]
-    text = "Мой город\n" + "".join(fit(lines, ROOM // 3)[0])
+    text = f"Мой город\nПапка: {state['folder']}\n" + "".join(fit(lines, ROOM // 3)[0])
     if state["ops"] is not None:
         lines = [f"{b['name']}: {OPS_STATES[b['state']]}{named(b['task'])}\n" for b in state["ops"]["bots"]]
         text += "\nГород на FreeUnit Ops\n" + ("".join(fit(lines, ROOM // 2)[0]) or ("Ботов на доске нет.\n" if state["ops"]["known"] else "Свежих данных нет.\n"))
@@ -221,7 +221,7 @@ def as_json(state):
     def lines(items, room):
         shown, left = fit((json.dumps(i, ensure_ascii=False) + ", " for i in items), room)
         return list(items)[:len(shown)], left
-    found = {"format": "fu-play/1", "examples": state["examples"]}
+    found = {"format": "fu-play/1", "folder": state["folder"], "examples": state["examples"]}
     for key, room in (("bots", BOTS_ROOM), ("tasks", TASKS_ROOM)):
         found[key], found[key + "_left_out"] = lines(state[key], room)
     if state["ops"] is not None:

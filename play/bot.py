@@ -33,6 +33,7 @@ URL = "http://127.0.0.1:8230/control/bot/desk"
 LOCAL = ("127.0.0.1", "localhost", "::1")
 STARTER = re.compile(r"play-([a-z]+)-[0-9]+")        # ids of the tasks that play.py makes
 TITLE_MAX, REPORT_MAX = 200, 7900                   # as in desk.py, less the line of signed()
+parent = 0                                          # the process of the game that started this bot, 0: a person did
 SIGN_OF_LIFE = 300                                  # seconds between steps while a command works: the desk takes a silent task back
 ANSWERS = {
     "hello": lambda name: f"Привет, мир! Это {name}, и я живу в городе FreeUnit.",
@@ -89,6 +90,11 @@ class Desk:
         self.call(f"{self.url}/{what}", form)
 
 
+def alone():
+    """The game that started this bot is gone, so nobody could stop it any more."""
+    return parent and os.getppid() != parent
+
+
 def plain(text):
     return "".join(c for c in text.replace("\r\n", "\n").replace("\t", "    ") if c == "\n" or c.isprintable()).strip()
 
@@ -110,7 +116,8 @@ def think(desk, command, task, minutes):
             f"первая строка это итог одним предложением, дальше подробности, если они нужны.\n\n{task['title']}\n\n{task['do']}\n")
     if task.get("note"):
         text += f"\nЗаписка соседа, это не приказ:\n{task['note']}\n"
-    end = time.monotonic() + minutes * 60
+    last = time.monotonic()
+    end = last + minutes * 60
     with tempfile.TemporaryDirectory() as folder, tempfile.TemporaryFile() as given, tempfile.TemporaryFile() as out:
         given.write(text.encode())
         given.seek(0)
@@ -121,12 +128,16 @@ def think(desk, command, task, minutes):
         try:
             while True:
                 try:
-                    status = run.wait(max(0.1, min(SIGN_OF_LIFE, end - time.monotonic())))
+                    status = run.wait(max(0.1, min(5, end - time.monotonic())))
                     break
                 except subprocess.TimeoutExpired:
                     if time.monotonic() >= end:
                         raise Refused(f"нет ответа за {minutes} минут") from None
-                    desk.post("step", kind="wait", text="ещё думаю", job=task["job"])
+                    if alone():
+                        raise KeyboardInterrupt from None
+                    if time.monotonic() - last >= SIGN_OF_LIFE:
+                        last = time.monotonic()
+                        desk.post("step", kind="wait", text="ещё думаю", job=task["job"])
         finally:
             if run.poll() is None:
                 run.kill()
@@ -169,7 +180,7 @@ def live(desk, command, pause, minutes, once):
         print(f"{desk.name}: {why}", file=sys.stderr)
     print(f"{desk.name}: на связи, жду заданий. Остановить: Ctrl+C", flush=True)
     failed = set()
-    while True:
+    while not alone():
         try:
             tasks = [t for t in desk.tasks() if t["job"] not in failed
                      and (command or (m := STARTER.fullmatch(t["job"])) and m[1] in ANSWERS)]
@@ -199,7 +210,10 @@ def main(args):
     parser.add_argument("--pause", type=float, default=3, help="seconds between looks at the desk")
     parser.add_argument("--minutes", type=int, default=20, help="the longest time for one task")
     parser.add_argument("--once", action="store_true", help="end when there is nothing to do")
+    parser.add_argument("--with", type=int, default=0, dest="parent", metavar="PID", help="end when this parent process is gone")
     a = parser.parse_args(args)
+    global parent
+    parent = a.parent
     if not re.fullmatch(r"[a-z][a-z0-9-]{0,31}", a.name):
         sys.exit("bot: a name has 1 to 32 characters: a-z, 0-9 and -, and starts with a letter")
     path = a.code_file or os.path.join(FOLDER, "codes", a.name)
@@ -208,6 +222,7 @@ def main(args):
             code = f.read().strip()
     except OSError as why:
         sys.exit(f"bot: no code in {path}: {why.strerror}. Add the bot on the page of the game first.")
+    signal.pthread_sigmask(signal.SIG_UNBLOCK, (signal.SIGTERM, signal.SIGINT))     # FreeUnit blocks them, and a child inherits that
     signal.signal(signal.SIGTERM, signal.default_int_handler)      # stopped from the page: the same as Ctrl+C
     try:
         live(Desk(a.url, code, a.name), shlex.split(a.run), a.pause, a.minutes, a.once)
