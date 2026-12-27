@@ -238,6 +238,13 @@ class Hook(Base):
         self.yard.hook = False
         self.assertEqual(self.send(self.comment)[0], 404)
 
+    def test_the_lasting_secret_is_not_given_to_gh(self):
+        with mock.patch("subprocess.Popen") as run:
+            run.return_value.poll.return_value = None
+            self.yard.forward("o/a", 1)
+        self.assertNotIn(self.yard.secret(), run.call_args[0][0])
+        self.assertEqual([self.send(self.comment, secret=s)[0] for s in (self.yard.passing, self.yard.secret())], [202, 202])
+
     def test_the_secret_is_for_the_owner_only(self):
         self.yard.secret()
         self.assertEqual(os.stat(self.yard.secret_file).st_mode & 0o777, 0o600)
@@ -274,6 +281,8 @@ time.sleep(1)
             self.assertTrue(self.yard.hooked())
             self.yard.forwards[0].wait(20)
             self.assertFalse(self.yard.hooked())
+            self.assertFalse(os.path.exists(self.yard.secret_file))         # the lasting secret has no part in it
+            self.assertEqual(self.send(self.comment, secret=self.yard.passing)[0], 403)
             self.assertIn("Claude Opus 5.6", OPEN(f"http://127.0.0.1:{server.server_port}/news").read().decode())
             server.shutdown()
 

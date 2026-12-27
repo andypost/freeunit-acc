@@ -57,6 +57,7 @@ class Yard:
         self.hub = hub.Hub(folder, plan, fetch)
         self.pulse, self.desk_repo = pulse.Pulse(desk), plan.get("desk_repo", "")
         self.hook, self.forwards = hook, []
+        self.passing = secrets.token_hex(32)        # for the forwards of this run: gh takes a secret only in its command line, which others can see
         self.secret_file = os.path.join(folder, "hook.secret")
 
     def secret(self):
@@ -73,7 +74,7 @@ class Yard:
 
     def forward(self, repo, port):
         self.forwards.append(subprocess.Popen(["gh", "webhook", "forward", "--repo", repo, "--events", ",".join(hub.EVENTS),
-                                               "--url", f"http://127.0.0.1:{port}/hook", "--secret", self.secret()], stdin=subprocess.DEVNULL))
+                                               "--url", f"http://127.0.0.1:{port}/hook", "--secret", self.passing], stdin=subprocess.DEVNULL))
 
     # ---------- what there is to show ----------
 
@@ -211,7 +212,8 @@ class Yard:
         if not 0 < size <= BODY_MAX:
             return 413, "too large or empty\n"
         body = env["wsgi.input"].read(size)
-        if not hub.signed(self.secret(), body, env.get("HTTP_X_HUB_SIGNATURE_256", "")):
+        good = ([self.secret()] if self.hook else []) + ([self.passing] if any(f.poll() is None for f in self.forwards) else [])
+        if not any(hub.signed(s, body, env.get("HTTP_X_HUB_SIGNATURE_256", "")) for s in good):
             return 403, "wrong signature\n"
         kind, key = env.get("HTTP_X_GITHUB_EVENT", ""), env.get("HTTP_X_GITHUB_DELIVERY", "")
         try:
