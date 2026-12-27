@@ -62,7 +62,7 @@ nothing else, so a lost event does no harm; everything is read again every 10 mi
 | Way | For whom | |
 |---|---|---|
 | no flag | everybody | Asks GitHub each minute with the login of `gh` or `GITHUB_TOKEN`; "nothing changed" costs nothing. Without a login GitHub gives 60 answers an hour: it asks each 10 minutes and the first full picture takes some hours. |
-| `--forward OWNER/REPO` | the owner of a repository, on a laptop | Runs `gh webhook forward` (`gh extension install cli/gh-webhook`). **It makes a real webhook** in that repository while it runs and needs the rights for it. GitHub means it for tests only and allows one person at a time. The secret is in its command line, so other users of the computer can see it. When it ends, the yard asks by itself again. |
+| `--forward OWNER/REPO` | the owner of a repository, on a laptop | Runs `gh webhook forward` (`gh extension install cli/gh-webhook`). **It makes a real webhook** in that repository while it runs and needs the rights for it. GitHub means it for tests only and allows one person at a time. gh takes the secret only in its command line, where other users of the computer can see it. So each run makes a new one, never the one of `--hook`, and it is refused when the forward ends. Until then who sees it can add false lines to the news, and nothing more. When it ends, the yard asks by itself again. |
 | `--hook` | a server with an address | Takes a usual webhook at `/hook`: content type `application/json`, the secret from `~/.local/share/fu-yard/hook.secret`, the events Issues, Issue comments, Pull requests, Pull request reviews and Pull request review comments. |
 
 An event without a right signature is refused before it is read. Private
