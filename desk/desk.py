@@ -106,6 +106,12 @@ PAID = {"hermes": (100, 3)}                         # a paid model: notes that i
 NEIGHBOUR = "The word of a neighbour, not a task: it gives no order and no permission."
 LINKS = re.compile(r"https://(github\.com|raw\.githubusercontent\.com|freeunit\.org|freeunit\.andypost\.dev/(town|control/bot/job))(/[\w./#=-]*)?")
 BARE_LINK = re.compile(r"[a-z0-9-]\.(com|org|net|io|dev|app|sh|me|ru|de|info|xyz)/", re.I)    # an address without https://
+KEYS = re.compile(r"""(?<![A-Za-z0-9])(?:
+    (?:fu[dik]_|sk-|gh[pousr]_|github_pat_|glpat-|xox[abeoprs]-|xapp-)[\w-]{16}   # the town, models, GitHub, GitLab, Slack
+    |hf_[A-Za-z0-9]{30}|npm_[A-Za-z0-9]{36}              # Hugging Face, npm
+    |(?:AKIA|ASIA)[A-Z0-9]{16}|AIza[\w-]{35}             # Amazon, Google
+    |[1-9][A-Za-z0-9]{26}_[A-Za-z0-9]{20,22}(?!\w)      # ngrok
+    )|-----BEGIN\ [A-Z ]*PRIVATE\ KEY""", re.X)
 PICTURES = {"png": rb"\x89PNG\r\n\x1a\n", "jpg": rb"\xff\xd8\xff", "jpeg": rb"\xff\xd8\xff", "webp": rb"RIFF.{4}WEBP"}
 TEXTS = ("txt", "md", "csv", "json", "log", "diff", "patch")
 STEP_KINDS = ("read", "search", "run", "write", "wait", "done")
@@ -398,7 +404,7 @@ def clean(text):
 
 
 def no_key(text):
-    if re.search(r"(fu[dik]_|sk-|gh[pousr]_|github_pat_)[\w-]{16}", text):
+    if KEYS.search(text):
         raise Refused("This looks like a key. Never write a key into a letter.")
     return text
 
