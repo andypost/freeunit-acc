@@ -42,6 +42,15 @@ The component has no login. Put it behind a network border or a proxy that
 checks who the viewer is. The page only shows sanitised records. This is an
 assumption, not a verified claim (see the risk assessment).
 
+## The private instance
+
+A state file with `"scope": "private"` holds names of machines, prices and
+access. It is made by `registry/build.py` from a private repository and shown
+by a separate instance that listens on `127.0.0.1` only
+(`static/private.json`). It is never copied to an instance that others can
+open, and its records are never committed here. A secret is in neither place:
+the records name where it is kept.
+
 ## What is not covered
 
 - Authentication of the viewer (assumed to be outside the component).
