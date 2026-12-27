@@ -31,6 +31,7 @@ NEWS_KEPT = 500
 TRUSTED = ("OWNER", "MEMBER", "COLLABORATOR")
 LOGINS = {"chatgpt-codex-connector": "Codex"}
 LINK = re.compile(r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?|part of|refs?|часть)\b:?\s+([\w.-]+/[\w.-]+)?#(\d+)", re.I)
+CODE = re.compile(r"```.*?```|`[^`\n]*`", re.S)       # an example in a text is not a link
 MADE = re.compile(r"^co-authored-by:\s*(.+?)\s*<", re.I | re.M)
 POSTED = re.compile(r"^Posted-by:\s*(.+?)\s*(?:\(|$)", re.M)
 SPECIALTY = re.compile(r"^Review-as:\s*([\w-]+)", re.I | re.M)
@@ -265,7 +266,7 @@ class Hub:
             villages[there] = {"id": there, "kind": "direction", "name": d["title"], "state": "works", "native": "plan", "url": None}
             homes.update({k: (there, "plan") for k in d["prs"]})
         for key, p in pulls.items():
-            for m in LINK.finditer(p["body"] or ""):
+            for m in LINK.finditer(CODE.sub("", p["body"] or "")):
                 target = f"{m[1] or key.partition('#')[0]}#{m[2]}"
                 if self.issue(target, issues):
                     homes.setdefault(key, (target, "text"))

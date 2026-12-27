@@ -101,6 +101,15 @@ class Picture(Base):
                          [("o/a#1", "text"), ("o/a#1", "stack"), (None, None), ("mail", "plan")])      # 12 names a pull request, not an issue
         self.assertEqual((found["o/a#11"]["after"], found["o/b#1"]["after"]), (["o/a#10"], ["o/a#10"]))
 
+    def test_an_example_in_code_is_no_link(self):
+        self.github.pulls["o/a"] = [pull("o/a", 10, body="Write `Part of #1` or\n```\nCloses #1\n```")]
+        self.assertIsNone(self.houses()["o/a#10"]["in"])
+
+    def test_news_of_an_older_version_are_shown(self):
+        with yard.hub.closing(self.yard.hub.database()) as db:
+            db.execute("INSERT INTO news (key, at, item, title, kind, action, bot) VALUES ('k', 1, 'o/a#10', '', 'issues', 'assigned', '')")
+        self.assertEqual(self.get("/")[0], 200)
+
     def test_an_issue_of_the_plan_is_one_village_with_the_direction(self):
         self.yard.hub.plan = {**PLAN, "directions": [{"id": "mail", "title": "Почта", "issue": "o/a#1", "prs": ["o/b#1"]}]}
         self.houses()

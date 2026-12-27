@@ -160,7 +160,7 @@ class Yard:
     def news_line(self, n):
         title = n["title"] or next((h["name"] for h in self.hub.picture["houses"] if h["id"] == n["item"]), "")
         return (f"<li>{ago(n['at'])}: {link('https://github.com/' + n['item'].replace('#', '/issues/'), short(n['item']))} {e(title)}: "
-                f"{NEWS[n['kind']]}, {ACTIONS[n['action']]}{e(', ' + n['bot'] if n['bot'] else '')}</li>")
+                f"{NEWS[n['kind']]}, {e(ACTIONS.get(n['action'], n['action']))}{e(', ' + n['bot'] if n['bot'] else '')}</li>")
 
     def news(self, start=0):
         return self.fitted("Новости верфи", '<p><a href="/">Вся верфь</a></p><ul>', map(self.news_line, self.hub.news(hub.NEWS_KEPT)), "</ul>", "/news?from=", start)

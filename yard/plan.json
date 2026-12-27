@@ -8,7 +8,7 @@
      "prs": ["andypost/freeunit-acc#34", "andypost/freeunit-acc#35", "andypost/freeunit-acc#37", "freeunitorg/unitctl#11", "freeunitorg/unitctl#12"]},
     {"id": "ddev", "title": "Проекты DDEV в городе", "issue": null, "prs": ["andypost/freeunit-acc#39"]},
     {"id": "seen", "title": "Кто в городе и чем занят", "issue": null,
-     "prs": ["andypost/freeunit-acc#32", "andypost/freeunit-acc#36", "andypost/freeunit-model#108"]},
+     "prs": ["andypost/freeunit-acc#32", "andypost/freeunit-acc#36", "andypost/freeunit-acc#41", "andypost/freeunit-model#108"]},
     {"id": "state", "title": "Страницы о состоянии проекта", "issue": null,
      "prs": ["andypost/freeunit-acc#23", "andypost/freeunit-acc#24", "andypost/freeunit-acc#26"]},
     {"id": "unitctl2", "title": "Выпуск unitctl 2.0", "issue": null,
