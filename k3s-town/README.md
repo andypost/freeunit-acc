@@ -10,6 +10,8 @@ code goes in through ConfigMaps, so there is no image to build.
   is a village, a workload is a house, a pod is a resident, a route is a road.
   It only reads. It has no right to read Secrets or ConfigMaps, and it does not
   show environment variables.
+  Kubernetes does send it the environment written in a pod as plain text, so
+  keep passwords in Secrets, not there.
 
 The town of FreeUnit does not need K3s. This is for those who have a cluster.
 
