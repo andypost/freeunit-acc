@@ -77,4 +77,13 @@ that is not published.
 - The usual time by model and kind of job: the desk records neither.
 - "Back at 16:00", and a letter that nobody answered.
 
-Not installed on the server yet.
+## On the server
+
+Not installed yet. Decided by the owner on 2026-12-27: signed-in residents see
+the owner's own bots, a reader without a sign-in sees nobody. Bots of guests
+stay closed. So `jobs.json` gets:
+
+```json
+{"pulse": {"*": "owner", "muse": "residents", "grok": "residents", "dot": "residents",
+           "hermes": "residents", "pi": "residents", "dsh": "residents", "agy": "residents"}}
+```
