@@ -18,7 +18,9 @@ WordPress in a version fixed in `sites.py` with its hash, installs it with
 SQLite, so without a database server, and prints the address and the password.
 `site` lists the sites and `site remove NAME` takes one out; its files stay.
 They run in the town's own FreeUnit, with no process while nobody looks and two
-at most. Updates are the owner's: WordPress makes small ones itself, Drupal
+at most. PHP of a site reads and writes only the folder of that site and starts
+no programs. That stops the usual holes of plugins from reading your codes, but
+it is not a wall: the site runs as the same user as the town. Updates are the owner's: WordPress makes small ones itself, Drupal
 only says that there is one.
 
 **Showing a site to others.** `share NAME [--minutes 60] [--with ngrok|localtunnel]`
