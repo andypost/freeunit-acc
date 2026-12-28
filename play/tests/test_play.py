@@ -273,6 +273,7 @@ class Play(unittest.TestCase):
                 pass
 
         self.assertNotIn("FreeUnit Ops\n", self.call("/now")[1])
+        self.game.album.mark(all=True)          # the first page is the whole town
         with HTTPServer(("127.0.0.1", 0), Town) as other, mock.patch.dict(os.environ, {"no_proxy": "127.0.0.1"}):
             threading.Thread(target=other.serve_forever, daemon=True).start()
             self.game.pulse = play.pulse.Pulse(f"http://127.0.0.1:{other.server_port}/")

@@ -8,6 +8,13 @@ Python 3.9 or newer and nothing else. The page is in Russian.
 python3 play/play.py          # opens http://127.0.0.1:8230/
 ```
 
+The first evening is a house and one question: photos, a story, or an example.
+Ada, a program without a model, makes a page of it. You write on the page itself,
+it saves by itself, "Вернуть как было" goes a step back, and "Сохранить отдельным
+файлом" gives one HTML file that opens anywhere. A [receipt](../docs/receipt.md)
+under it says who did what, whether the internet was used and what it cost.
+"Показать весь город" opens the rest, and so does the first unit or site:
+
 1. Press "Позвать трёх ботов для примера": three bots greet and share the tasks.
 2. Under "Подключить своего бота" give a name and choose who thinks for the bot.
    "Запустить бота" runs it, no terminal is needed. The command for a terminal is
@@ -19,6 +26,9 @@ python3 play/play.py          # opens http://127.0.0.1:8230/
 |---|---|
 | `play.py` | the server, only on 127.0.0.1; it runs the unchanged `../desk/desk.py` |
 | `screen.py` | the pages |
+| `album.py`, `album_page.py`, `album.js` | the page of the owner: its versions, photos, screen and script |
+| `receipt.py` | the receipt of a work, for this page and for the yard |
+| `example/` | three drawings for the example, made for this project |
 | `hall_page.py` | the pages of the town hall; its rules are in `../desk/hall.py` |
 | `post_page.py` | the page of the personal letters for the owner; its rules are in `../desk/post.py` |
 | `money_page.py` | what the units spent today and the limit of a day; its rules are in `../desk/spend.py` |
@@ -263,6 +273,18 @@ threads, because a bot that is being stopped still talks to the desk.
 
 `/now` names the folder in its second line, and `/state` in `folder`, so a
 program can tell which town is open.
+
+## The page of the owner
+
+- Photos are made smaller and drawn anew by the browser, up to 1600 points. The
+  server does not rely on it: of a JPEG it keeps only what draws the picture. The
+  place, the time, the camera and hidden previews are gone. Your own files are not touched.
+- A photo needs JavaScript and a format that the browser opens; Chrome does not
+  open HEIC. Words work without JavaScript, with the button "Сохранить".
+- 40 photos, 50 versions. Words written in one go are one step back. Removed photos stay in
+  `page/photos` until no version has them, or until "Удалить прежние версии навсегда".
+- `/page.json` is the page for programs, in parts under 16 KB. The photos and the
+  separate file are larger; they are only for this computer.
 
 ## What it keeps
 

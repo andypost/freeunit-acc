@@ -125,6 +125,7 @@ class Page(Base):
             status, text = self.call(path, form)
             seen.append(text)
             return status, text
+        self.game.album.mark(all=True)          # the first page is the whole town
         self.assertIn('href="/model"', call("/")[1])
         page = call("/model")[1]
         self.assertLess(page.index("не учит модели"), page.index('type="password"'))
