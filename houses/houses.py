@@ -50,7 +50,7 @@ MEMORY, TMP = 512, 64                               # MiB of a house, and of its
 WAIT = 30                                           # seconds until a house must answer
 LOG_MAX, BODY_MAX = 200_000, 1_000_000
 # What can live in a house: the files that say so, and the pages where a visit begins.  The first kind that fits is taken.
-KINDS = {"play": ("play/*", ["/"]), "yard": ("yard/*", ["/", "/map"]),
+KINDS = {"play": ("play/*", ["/", "/now"]), "yard": ("yard/*", ["/", "/map"]),
          "desk": ("desk/*", ["/control/bot/desk", "/control/bot/town.json", "/control/bot/letters.json"])}
 WALK = {"id": "visit", "title": "обход домика без модели"}
 # A page of a house may talk only to its own house, not to other programs of this computer.
@@ -479,7 +479,7 @@ def review(number, command, minutes, town, url):
             continue
         try:
             report_one(desk, name, job, house, kind, files, pages, command, minutes)
-        except (bot.Refused, OSError) as why:
+        except (bot.Refused, bot.NoPlace, bot.Later, OSError) as why:
             good = False
             print(f"{name}: отзыва нет, {why}", file=sys.stderr, flush=True)
     return 0 if good else 1
@@ -493,8 +493,9 @@ def report_one(desk, name, job, house, kind, files, pages, command, minutes):
         end = f"\n\nВ домике, коммит {house['sha'][:7]}, страниц {len(pages)}, с замечаниями {bad}:\n{seen}"
         if command:
             end += f"\n\nReview-as: {kind['id']}"
-            said = bot.think(desk, command, {"job": job["id"], "title": job["title"], "do": material(house, kind, files, pages)}, minutes)
-            title = bot.title_of(said)
+            with bot.Place(desk, command):          # the limit of a day for all models of the town
+                did = bot.think(desk, command, {"job": job["id"], "title": job["title"], "do": material(house, kind, files, pages)}, minutes)
+            said, title = did.report, bot.title_of(did.report)
         else:
             said = "Обход без модели: код никто не читал, это не ревью."
             title = f"PR {house['pr'].partition('#')[2]}, обход домика: страниц {len(pages)}, с замечаниями {bad}"
