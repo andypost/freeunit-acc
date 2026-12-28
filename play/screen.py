@@ -11,6 +11,7 @@ import time
 
 ROOM = 15_000                                       # bytes of one answer; the headers need the rest of 16 KB
 BOTS_ROOM, TASKS_ROOM, PART = 1700, 2500, 10_000    # bytes of a list, and of one part of a report
+EVENTS = 10                                         # events in the text for curl
 VERBS = {"read": "читает", "search": "ищет", "run": "запускает", "write": "говорит", "wait": "ждёт", "done": "закончил"}
 STYLE = ("body{font:17px/1.5 system-ui,sans-serif;max-width:42rem;margin:1.5rem auto;padding:0 1rem;overflow-wrap:anywhere}"
          ":root{color-scheme:light dark}h2{margin:2rem 0 .3rem;font-size:1.25rem}ul,ol{list-style:none;margin:.5rem 0;padding:0}"
@@ -18,7 +19,8 @@ STYLE = ("body{font:17px/1.5 system-ui,sans-serif;max-width:42rem;margin:1.5rem 
          "input,select,textarea,button{font:inherit;max-width:100%;padding:.4rem .6rem}"
          "input:not([type=checkbox]),select,textarea{display:block;width:100%;box-sizing:border-box;margin:.2rem 0 .8rem}"
          "button{min-height:44px;margin:.3rem .5rem .3rem 0}pre{white-space:pre-wrap;border:1px solid #8886;padding:.6rem}"
-         "[role=status]{border-left:4px solid;padding:.2rem .8rem}")
+         "[role=status]{border-left:4px solid;padding:.2rem .8rem}"
+         "#heard{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}")
 e = html.escape
 
 
@@ -48,33 +50,47 @@ def answers(letter):
             button("/letter", f"Вернуть отчёт {letter}", id=letter, good=0))
 
 
-def move_line(m):
-    task, letter = f"«{e(m['task'])}»", m["letter"]
+def said(m):
+    """What happened, in plain words."""
+    task, letter = f"«{m['task']}»", m["letter"]
     if m["what"] == "step":
-        text = e(VERBS.get(m["kind"], m["kind"]) + (": " + m["text"] if m["text"] else ""))
-    elif m["what"] == "take":
-        text = f"берёт задание {task}"
-    elif m["what"] == "back":
-        text = f"замолчал, задание {task} снова свободно" if m["kind"] == "silent" else f"возвращает задание {task}"
-    elif m["what"] in ("send", "add"):
-        text = (f"сдаёт отчёт {letter}" + (f" по заданию {task}" if m["task"] else "") + f": {e(m['text'])}" +
-                (f' <a href="/letter/{letter}">Весь отчёт {letter}</a>' if m["long"] else "") +
-                ("<br>" + answers(letter) if m["waits"] else ""))
-    elif m["what"] in ("accept", "refuse"):
-        text = f"получает ответ: отчёт {letter} " + ("принят" if m["what"] == "accept" else f"возвращён, задание {task} снова свободно")
-    elif m["what"] == "note":
-        text = f"пишет боту {e(m['to'])}: {e(m['text'])}"
-    else:
-        text = e(m["what"])
-    at = time.localtime(m["at"])
-    return f'<li><time datetime="{time.strftime("%Y-%m-%dT%H:%M:%S%z", at)}">{time.strftime("%H:%M:%S", at)}</time> <strong>{e(m["bot"])}</strong> {text}</li>'
+        return VERBS.get(m["kind"], m["kind"]) + (": " + m["text"] if m["text"] else "")
+    if m["what"] == "take":
+        return f"берёт задание {task}"
+    if m["what"] == "back":
+        return f"замолчал, задание {task} снова свободно" if m["kind"] == "silent" else f"возвращает задание {task}"
+    if m["what"] in ("send", "add"):
+        return f"сдаёт отчёт {letter}" + (f" по заданию {task}" if m["task"] else "") + f": {m['text']}"
+    if m["what"] in ("accept", "refuse"):
+        return f"получает ответ: отчёт {letter} " + ("принят" if m["what"] == "accept" else f"возвращён, задание {task} снова свободно")
+    if m["what"] == "note":
+        return f"пишет юниту {m['to']}: {m['text']}"
+    return m["what"]
+
+
+def when(m):
+    """The time of the last of the same lines, and how many there were."""
+    n, at = m["times"], time.strftime("%H:%M:%S", time.localtime(m["at"]))
+    word = "раза" if n % 10 in (2, 3, 4) and n % 100 not in (12, 13, 14) else "раз"
+    return at, f" ({n} {word})" if n > 1 else ""
+
+
+def move_line(m):
+    """data-first names the line: it stays the same when the line comes again, so play.js reads it aloud once."""
+    letter, (at, often) = m["letter"], when(m)
+    return (f'<li data-first="{m["first"]}"><time datetime="{time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(m["at"]))}">{at}</time>'
+            + (f"<small>{often}</small>" if often else "") + f' <strong>{e(m["bot"])}</strong> {e(said(m))}' +
+            (f' <a href="/letter/{letter}">Весь отчёт {letter}</a>' if m["long"] else "") +
+            ("<br>" + answers(letter) if m["waits"] else "") + "</li>")
 
 
 BOT_STATES = {"new": "ещё не подключён", "away": "не на связи", "ready": "на связи, свободен", "works": "работает", "lost": "замолчал с заданием"}
 
 
-def bot_line(b):
-    return (f'<li><strong>{e(b["name"])}</strong>: {BOT_STATES[b["state"]]}{named(e(b["task"]))}. Отчётов: {b["sent"]}. '
+def bot_line(b, local):
+    """A unit is anyone in the town, also a person with a browser, so the line says what this one is."""
+    kind = ", бот на этом компьютере" if b["name"] in local else ""
+    return (f'<li><strong>{e(b["name"])}</strong>{kind}: {BOT_STATES[b["state"]]}{named(e(b["task"]))}. Отчётов: {b["sent"]}. '
             + (button("/stop", f"Остановить {e(b['name'])}", name=b["name"]) if b["runs"] else
                f'<a href="/?bot={e(b["name"])}#own">Запустить {e(b["name"])}</a>') + "</li>")
 
@@ -93,7 +109,7 @@ def ops(found):
     if found is None:
         return ""
     return "<h2>Город на FreeUnit Ops</h2>" + listed("ops", map(ops_line, found["bots"]), BOTS_ROOM,
-                                                     "Ботов на доске нет." if found["known"] else "Свежих данных нет.")
+                                                     "Юнитов на доске нет." if found["known"] else "Свежих данных нет.")
 
 
 def task_line(t):
@@ -137,16 +153,17 @@ def home(state, chosen="", brain="", command=False, notice="", form=None):
 
     def body(feed):
         return f"""
-<p id="line">На связи ботов: {online}. Свободных заданий: {free}.</p>
+<p id="line">На связи юнитов: {online}. Свободных заданий: {free}.</p>
 <p>Чтобы посмотреть, как всё работает, нажмите «Позвать трёх ботов для примера».
 Потом можно <a href="#own">подключить своего бота</a> и <a href="#todo">дать ему задание</a>.</p>
 <h2 id="now">Что происходит</h2>
 {examples}
 <p id="tools" hidden><label><input type="checkbox" id="fresh" checked> Обновлять страницу</label>
 <label><input type="checkbox" id="aloud"> Озвучивать новые события</label></p>
+<div id="heard" role="log" aria-live="polite"></div>
 {feed}
-<h2>Боты</h2>
-{listed("bots", map(bot_line, state["bots"]), BOTS_ROOM, "Ботов ещё нет.")}
+<h2>Юниты</h2>
+{listed("bots", (bot_line(b, state["local"]) for b in state["bots"]), BOTS_ROOM, "Юнитов ещё нет.")}
 {ops(state["ops"])}
 <h2 id="own">Подключить своего бота</h2>
 <form method="post" action="/bots">
@@ -168,7 +185,7 @@ def home(state, chosen="", brain="", command=False, notice="", form=None):
 <ul><li>Папка города: {e(state["folder"])}</li><li>Python {state["python"]}: есть</li>{env}</ul>
 <p>Этот город живёт только на вашем компьютере, а с FreeUnit Ops лишь читает открытую доску.
 Бот с моделью отправляет текст задания своей модели.</p>
-<p>Программам и curl: <a href="/now">/now</a> это кто чем занят, по строке на бота, <a href="/state">/state</a> это всё в JSON.</p>"""
+<p>Программам и curl: <a href="/now">/now</a> это кто чем занят, по строке на юнита, и последние события, <a href="/state">/state</a> это всё в JSON.</p>"""
 
     def feed(lines, left):
         older = f'<p id="older"><a href="/?before={state["moves"][len(lines) - 1]["n"]}#now">Раньше</a></p>' if lines and (left or state["more"]) else '<p id="older"></p>'
@@ -202,18 +219,20 @@ def letter(r, task, part):
         return None
     where = f"<p>Часть {part} из {len(parts)}.</p>" if len(parts) > 1 else ""
     after = f'<p><a href="/letter/{r["id"]}?part={part + 1}">Часть {part + 1}</a></p>' if part < len(parts) else ""
-    return page(f"Отчёт {r['id']}", f"<p>Бот {e(r['name'])}{f', задание «{e(task)}»' if task else ''}: {e(r['text'])}</p>{where}<pre>{e(parts[part - 1])}</pre>{after}"
+    return page(f"Отчёт {r['id']}", f"<p>Юнит {e(r['name'])}{f', задание «{e(task)}»' if task else ''}: {e(r['text'])}</p>{where}<pre>{e(parts[part - 1])}</pre>{after}"
                 + (answers(r["id"]) if r["state"] == "waiting" else "") + '<p><a href="/#now">Назад в город</a></p>')
 
 
 def as_text(state):
-    """Who is here and what they do, one line for each, for curl and for a quick look."""
-    lines = [f"{b['name']}: {BOT_STATES[b['state']]}{named(b['task'])}\n" for b in state["bots"]] or ["Ботов ещё нет.\n"]
+    """Who is here and what they do, one line for each, and the last events, for curl and for a quick look."""
+    lines = [f"{b['name']}: {BOT_STATES[b['state']]}{named(b['task'])}\n" for b in state["bots"]] or ["Юнитов ещё нет.\n"]
     text = f"Мой город\nПапка: {state['folder']}\n" + "".join(fit(lines, ROOM // 3)[0])
     if state["ops"] is not None:
         lines = [f"{b['name']}: {OPS_STATES[b['state']]}{named(b['task'])}\n" for b in state["ops"]["bots"]]
-        text += "\nГород на FreeUnit Ops\n" + ("".join(fit(lines, ROOM // 2)[0]) or ("Ботов на доске нет.\n" if state["ops"]["known"] else "Свежих данных нет.\n"))
-    return text
+        text += "\nГород на FreeUnit Ops\n" + ("".join(fit(lines, ROOM // 2)[0]) or ("Юнитов на доске нет.\n" if state["ops"]["known"] else "Свежих данных нет.\n"))
+    lines = [f"{''.join(when(m))} {m['bot']} {said(m)}\n" for m in state["moves"][:EVENTS]]
+    head = "\nЧто происходит, новое сверху\n"
+    return text + head + ("".join(fit(lines, ROOM - len((text + head).encode()))[0]) or "Пока тихо.\n")
 
 
 def as_json(state):

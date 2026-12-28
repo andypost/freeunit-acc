@@ -42,6 +42,15 @@ BOT = os.path.join(HERE, "bot.py")
 # Inside FreeUnit sys.executable can be unitd.
 PYTHON = sys.executable if os.path.basename(sys.executable or "").startswith("python") else shutil.which("python3") or "python3"
 SHOWN = 15                                          # moves that are read for one page; fewer may fit
+# The same step of a bot again and again is one line: the last one, how often and since when.  Only another event
+# of the same bot ends such a run.  Letters, answers and tasks are never put together, and no row is changed.
+RUNS = """WITH marked AS (
+    SELECT n, name, time, what = 'step' AND (what, kind, text, task) IS
+        (lag(what) OVER own, lag(kind) OVER own, lag(text) OVER own, lag(task) OVER own) AS again
+    FROM moves WINDOW own AS (PARTITION BY name ORDER BY n)),
+numbered AS (SELECT n, name, time, sum(NOT again) OVER (PARTITION BY name ORDER BY n) AS run FROM marked),
+runs AS (SELECT max(n) AS last, min(n) AS first, min(time) AS since, count(*) AS times FROM numbered GROUP BY name, run)
+"""
 ONLINE, BUSY = 20, 400                              # seconds without a word: a free bot is away, one with a task is lost
 BODY_MAX = 100_000
 EXAMPLES = ("ada", "bob", "eva")                    # the bots of the button "three bots"
@@ -116,7 +125,7 @@ class Game:
     def new_bot(self, name):
         """The bot and its code.  A bot that is here already keeps its code."""
         if not re.fullmatch(r"[a-z][a-z0-9-]{0,31}", name):
-            raise Refused("Имя бота: латинские буквы a-z, цифры и дефис, первая буква. Например, muse.")
+            raise Refused("Имя юнита: латинские буквы a-z, цифры и дефис, первая буква. Например, muse.")
         with self.lock:
             path = os.path.join(self.codes, name)
             if not os.path.exists(path):
@@ -125,7 +134,7 @@ class Game:
                     there = db.execute("SELECT codes.code FROM contributors LEFT JOIN codes USING (invite) WHERE name = ?", (name,)).fetchone()
                     db.execute("COMMIT")
                 if there and there["code"]:
-                    raise Refused(f"Бот {name} уже есть в этом городе, и его код хранится не здесь. Выберите другое имя.")
+                    raise Refused(f"Юнит {name} уже есть в этом городе, и его код хранится не здесь. Выберите другое имя.")
                 if not there:
                     self.owner("bots.py", "invite", name, "999d")
                 code = self.owner("desk.py", "code", name)
@@ -210,10 +219,11 @@ class Game:
             sent = {r["name"]: r["n"] for r in db.execute("SELECT name, count(*) AS n FROM letters WHERE state != 'refused' GROUP BY name")}
             moves = [{"n": r["n"], "at": int(r["time"]), "what": r["what"], "bot": r["name"], "kind": r["kind"], "to": r["peer"],
                       "task": titles.get(r["task"], r["task"]), "text": r["said"] or r["text"], "letter": r["letter"],
+                      "times": r["times"], "since": int(r["since"]), "first": r["first"],
                       "long": (r["report"] or "") not in ("", r["said"], bot.signed(r["said"] or "", r["task"])), "waits": r["what"] == "send" and r["state"] == "waiting"}
-                     for r in db.execute("SELECT moves.*, report, state, coalesce(letters.text, notes.text) AS said "
-                                         "FROM moves LEFT JOIN letters ON letters.id = moves.letter LEFT JOIN notes ON notes.id = moves.note "
-                                         "WHERE ? = 0 OR n < ? ORDER BY n DESC LIMIT ?", (before, before, SHOWN + 1))]
+                     for r in db.execute(RUNS + "SELECT moves.*, times, first, since, report, state, coalesce(letters.text, notes.text) AS said "
+                                         "FROM runs JOIN moves ON moves.n = last LEFT JOIN letters ON letters.id = moves.letter LEFT JOIN notes ON notes.id = moves.note "
+                                         "WHERE ? = 0 OR last < ? ORDER BY last DESC LIMIT ?", (before, before, SHOWN + 1))]
             db.execute("COMMIT")
         holders = {r["task"]: r["name"] for r in held}
         tasks = [{"title": t["title"], "state": "done" if i in closed else "taken" if i in holders else "free",
@@ -228,6 +238,7 @@ class Game:
         found.sort(key=lambda b: ("works", "ready", "lost", "new", "away").index(b["state"]))
         return {"folder": self.folder, "bots": found, "tasks": [t for t in tasks if t["state"] != "done"] + [t for t in reversed(tasks) if t["state"] == "done"],
                 "ops": self.pulse.now(), "moves": moves[:SHOWN], "more": len(moves) > SHOWN, "examples": any(map(self.runs, EXAMPLES)),
+                "local": {b["name"] for b in found if os.path.exists(os.path.join(self.codes, b["name"]))},   # for the page only
                 "brains": [{"name": n, "run": run, "here": shutil.which(n) is not None} for n, run in BRAINS.items()],
                 "python": sys.version.split()[0]}
 
@@ -384,7 +395,7 @@ def main(args):
     try:
         server.serve_forever()
     except KeyboardInterrupt:
-        print("\nГород закрыт. Боты и задания остались в " + game.folder)
+        print("\nГород закрыт. Юниты и задания остались в " + game.folder)
     finally:
         game.stop(list(game.running))
 

@@ -17,6 +17,7 @@ import unittest
 import urllib.error
 import urllib.parse
 import urllib.request
+from contextlib import closing
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from unittest import mock
 
@@ -170,7 +171,8 @@ class Play(unittest.TestCase):
             self.assertLessEqual(len(self.call(path)[1].encode()), play.screen.ROOM, path)
         moves = self.moves()
         seen, letters = [m["n"] for m in moves], [m["letter"] for m in moves if m["long"]]
-        self.assertEqual(seen, list(range(seen[0], 0, -1)))
+        self.assertEqual(seen, sorted(seen, reverse=True))
+        self.assertEqual(sum(m["times"] for m in moves), seen[0])
         self.assertGreater(len(letters), 30)
         text, part = "", 1
         while (got := self.call(f"/letter/{letters[0]}?part={part}"))[0] == 200:
@@ -268,6 +270,42 @@ class Play(unittest.TestCase):
             self.game.pulse.at -= play.pulse.OLD
             self.assertIn("Свежих данных нет.", self.call("/now")[1])
             other.shutdown()
+
+    def test_the_same_step_again_is_one_line(self):
+        for name in ("pi", "dot"):
+            self.call("/bots", {"name": name})
+
+        def rows(*moves):
+            with closing(play.desk.database()) as db:
+                for at, name, what, kind, text in moves:
+                    db.execute("INSERT INTO moves (time, what, name, task, kind, text, peer) VALUES (?, ?, ?, '', ?, ?, '')", (at, what, name, kind, text))
+                db.execute("COMMIT")
+
+        noon = int(time.mktime((2026, 12, 27, 12, 0, 0, 0, 0, -1)))
+        well = ("pi", "step", "write", "ошибок нет")
+        rows(*[(noon + i, *well) for i in range(23)], (noon + 30, "dot", "step", "read", "x"), (noon + 60, *well))
+        moves = self.moves()
+        self.assertEqual([(m["bot"], m["times"], m["since"], m["at"]) for m in moves],
+                         [("pi", 24, noon, noon + 60), ("dot", 1, noon + 30, noon + 30)])
+        self.assertIn("12:01:00</time><small> (24 раза)</small> <strong>pi</strong> говорит: ошибок нет</li>", self.call("/")[1])
+        self.assertIn("\n12:01:00 (24 раза) pi говорит: ошибок нет\n12:00:30 dot читает: x\n", self.call("/now")[1])
+        first = moves[0]["first"]
+        rows((noon + 70, *well), (noon + 71, "pi", "step", "wait", "ошибок нет"), (noon + 72, *well), (noon + 73, "pi", "step", "write", "ошибок НЕТ"))
+        moves = self.moves()
+        self.assertEqual([m["times"] for m in moves], [1, 1, 1, 25, 1], "another kind or text is another line")
+        self.assertEqual(moves[3]["first"], first)
+        rows(*[(noon + 80, "pi", "back", "", "")] * 2)
+        self.assertEqual([m["times"] for m in self.moves()][:2], [1, 1], "only steps are put together")
+        rows(*[(noon + 90 + i, "pi" if i % 2 else "dot", "step", "run", str(i // 4)) for i in range(160)])
+        page, found = json.loads(self.call("/state")[1]), []
+        while True:
+            found += page["moves"]
+            if not page["older"]:
+                break
+            page = json.loads(self.call(page["older"])[1])
+        with closing(play.desk.database()) as db:
+            kept = db.execute("SELECT count(*) FROM moves").fetchone()[0]
+        self.assertEqual(sum(m["times"] for m in found), kept, "the pages lose nothing and repeat nothing")
 
     def test_bad_forms(self):
         self.assertEqual(self.call("/tasks", {"title": " "})[0], 422)
