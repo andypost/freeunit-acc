@@ -120,6 +120,10 @@ jobs:
       - name: Tests of the friends page
         run: python3 -I -m unittest discover -s friends/tests -v
 
+      # Without a unitd here; the tests that start one are skipped.
+      - name: Tests of unitctl-town
+        run: python3 -I -m unittest discover -s town/tests -v
+
   # The checks of the town.  The way through a real FreeUnit is not run here:
   # it needs the wasm-wasi-component module, see docs/checks.md.
   checks:
