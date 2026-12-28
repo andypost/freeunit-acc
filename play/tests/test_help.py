@@ -7,6 +7,7 @@ import json
 import os
 import sys
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [HERE, os.path.dirname(HERE)]
@@ -72,11 +73,29 @@ class Help(unittest.TestCase):
         self.assertEqual(self.request(), "done")
         self.assertIn("Смотри (ссылка убрана) и (ссылка убрана)", self.notes()[0]["text"])
 
-    def test_what_was_taken_in_a_broken_run_is_finished(self):
+    def test_what_another_program_took_under_the_same_name_is_left_to_it(self):
         self.begin(bob=["docs"])
         self.assertEqual(self.desk("bob", "note", {"reply": "1", "state": "take"})[0], 303)
         self.unit("bob", ANSWER)
+        self.assertEqual(self.request(), "taken")
+        self.assertEqual(self.desk("bob", "note", {"reply": "1", "state": "done", "report": "Готово."})[0], 303)
+
+    def test_two_programs_with_one_name_ask_the_model_once(self):
+        self.begin(bob=["docs"])
+        log = os.path.join(self.folder, "asked")
+        slow = f"import sys, time; 'Прочитай памятку' in sys.stdin.read() and open({log!r}, 'a').write('x'); time.sleep(1); print('Ответ.')"
+        with ThreadPoolExecutor(2) as both:
+            for run in both.map(lambda _: self.unit("bob", slow), range(2)):
+                self.assertEqual(run.returncode, 0, run.stderr)
+        with open(log) as f:
+            self.assertEqual(f.read(), "x")
         self.assertEqual(self.request(), "done")
+
+    def test_a_run_goes_on_with_its_own_request(self):
+        taken = {"id": 3, "ask": {"state": "taken", "skill": "docs"}}
+        free = {"id": 5, "ask": {"state": "open", "skill": "docs"}}
+        self.assertIs(play.bot.request_for({"asks": [taken], "calls": [free]}, {3}), taken)
+        self.assertIs(play.bot.request_for({"asks": [taken], "calls": [free]}, set()), free)
 
     def test_a_request_by_name_is_left_alone(self):
         self.begin(bob=["code"], cid=["docs"])

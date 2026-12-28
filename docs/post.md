@@ -8,7 +8,7 @@ with a task, use a request ([dispatch.md](dispatch.md), "Requests").
 ## Who reads them
 
 **The owner of the town reads them all.** The page says so above the field, and
-`fu-post/1` in `told`. A letter to a unit with a model also goes to the service
+`fu-post/1` in `told`, both in English and in Russian (`told_ru`). A letter to a unit with a model also goes to the service
 of that model. Nobody else sees a letter, not even that it was sent.
 
 There is no encryption against the owner. A program that runs on the owner's

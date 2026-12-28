@@ -370,18 +370,21 @@ def work(desk, task, command, pause, minutes, more=(), name=""):
         raise
 
 
-def request_for(found):
-    """The request by skill that is next, or None.  One that was taken in a run that broke off comes first.
+def request_for(found, mine):
+    """The request by skill that is next, or None.  mine: the numbers that this run took itself; one of them that is
+    still open, because the desk was away, comes first.
 
-    Requests to this resident by name are not for this program: whoever started a crew answers them (crew/)."""
-    return next((a for a in found.get("asks", []) if "skill" in a["ask"]), None) or next(iter(found.get("calls", [])), None)
+    What another program took under the same name is left to it: two answers would cost twice.  So are requests to
+    this resident by name: whoever started a crew answers them (crew/)."""
+    return next((a for a in found.get("asks", []) if a["id"] in mine), None) or next(iter(found.get("calls", [])), None)
 
 
-def help_with(desk, command, request, minutes, more=()):
+def help_with(desk, command, request, mine, minutes, more=()):
     """One request by skill, from taking it to the answer.  Whatever goes wrong, it goes back to the other neighbours."""
     number, mark = request["id"], secrets.token_hex(8)
     if request["ask"]["state"] == "open":
-        desk.post("note", reply=number, state="take")
+        desk.post("note", reply=number, state="take")      # refused if another program with this name was faster
+        mine.add(number)
     try:
         print(f"{desk.name}: помогаю юниту {request['from']}, просьба {number}", flush=True)
         did = ask(command, HELP.format(name=desk.name, skill=request["ask"]["skill"], mark=mark, text=request["text"]), minutes, more, signs(desk))
@@ -451,7 +454,7 @@ def live(desk, command, pause, minutes, once, more=(), name=""):
     except Refused as why:
         print(f"{desk.name}: {why}", file=sys.stderr)
     print(f"{desk.name}: на связи, жду заданий. Остановить: Ctrl+C", flush=True)
-    failed, answered = set(), 0
+    failed, mine, answered = set(), set(), 0
     while not alone():
         try:
             # Only a model has an opinion, and only when the owner asked: each answer can cost money.
@@ -475,10 +478,10 @@ def live(desk, command, pause, minutes, once, more=(), name=""):
                         with contextlib.suppress(Refused):
                             desk.post("step", kind="wait", text=f"не ответил в ратуше: {why}"[:160])
             found = desk.look()
-            request = request_for(found) if command and not any("until" in t for t in found.get("pool", [])) else None
+            request = request_for(found, mine) if command and not any("until" in t for t in found.get("pool", [])) else None
             if request and request["id"] not in failed:
                 try:
-                    help_with(desk, command, request, minutes, more)
+                    help_with(desk, command, request, mine, minutes, more)
                 except Later as why:
                     print(f"{desk.name}: жду. {why}", file=sys.stderr, flush=True)
                     with contextlib.suppress(Refused):

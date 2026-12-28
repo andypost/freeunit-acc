@@ -90,7 +90,8 @@ class Post(Desk):
 
     def test_the_page_says_who_reads_before_the_field(self):
         page = self.call(desk.HOME + "/post", self.codes["anna"])[2]
-        self.assertLess(page.index(post.TOLD), page.index("<textarea"))
+        for line in (post.TOLD, post.TOLD_RU):
+            self.assertLess(page.index(line), page.index("<textarea"))
 
     def test_nobody_else_sees_a_letter_and_the_work_has_no_trace_of_it(self):
         self.write("anna", "muse", "Слово-примета")
