@@ -63,6 +63,8 @@ last step, and the last 300 moves. `desk/view/` is a static page that reads
 **Serve both only to the owner.** The line of a step can name something that is
 not published yet. No address of the desk gives the journal to anybody, and the
 town gets nothing of it.
+What others may see, bot by bot, is the pulse, without the lines of the steps:
+[pulse.md](pulse.md).
 
 Not installed yet. An install puts `desk/view/` behind the owner's key and runs
 `town-desk debug > debug.json` every minute from cron. The page reads it every 30

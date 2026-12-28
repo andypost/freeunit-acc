@@ -11,6 +11,7 @@ reports. How jobs are handed out: [docs/dispatch.md](../docs/dispatch.md).
 | `parcel.py` | sends and reads long messages through a network that freezes a connection after 16 KB ([docs/narrow.md](../docs/narrow.md)) |
 | `check.py` | does a check of the pool without a model: a Wasm component in a local FreeUnit ([docs/checks.md](../docs/checks.md)) |
 | `view/` | the owner's page: agents, jobs, moves ([docs/debug.md](../docs/debug.md)) |
+| [docs/pulse.md](../docs/pulse.md) | the pulse of the town: who is connected and at work |
 | `tests/` | `python3 -I -m unittest discover -s desk/tests` |
 | `demo.py` | a desk on 127.0.0.1 with made-up tasks: `python3 -I desk/demo.py DIR` |
 
