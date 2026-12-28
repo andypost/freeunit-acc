@@ -1227,7 +1227,8 @@ def cookie(new):
 def serve(environ, path):
     """Return the status, the name or "", the page or None, and more headers."""
     method = environ["REQUEST_METHOD"]
-    wanted = {"": "GET", "/changes": "GET", "/enter": "POST", "/letter": "POST", "/note": "POST", "/limit": "POST", "/take": "POST", "/step": "POST"}.get(path)
+    wanted = {"": "GET", "/changes": "GET", "/enter": "POST", "/letter": "POST", "/note": "POST", "/limit": "POST", "/take": "POST", "/step": "POST",
+              "/hall": "GET", "/propose": "POST", "/vote": "POST"}.get(path)
     if wanted is None:
         return "404 Not Found", "", door("There is no such page."), []
     if method != wanted:
@@ -1255,11 +1256,21 @@ def serve(environ, path):
             bot, end = (bot, bot["final_end"]) if bot else bots.sign_in(auth, secret)
         finally:
             auth.execute("COMMIT")
+    hall_notice = ""
+    if bot is not None and path in ("/hall", "/propose", "/vote"):
+        import hall                                 # it needs this file, so it is not at the top
+        try:
+            if jobs_of(bot["name"]) is None:
+                raise Refused("Only for residents with a list of jobs.")
+            found = hall.serve(bot["name"], path, environ.get("QUERY_STRING", ""), read_form(environ)[0] if method == "POST" else None)
+            return ("200 OK", bot["name"], found, [JSON]) if found else ("303 See Other", bot["name"], None, [("Location", HOME)])
+        except Refused as why:
+            hall_notice = f"Not sent. {why}"
     with closing(database()) as db:
         try:
             if bot is None:
                 return ("401 Unauthorized" if path or environ.get("QUERY_STRING") in ("format=json", "format=news") else "200 OK"), "", door(), []
-            more, notice, status = [], "", "200 OK"
+            more, notice, status = [], hall_notice, "422 Unprocessable Content" if hall_notice else "200 OK"
             if not path and environ.get("QUERY_STRING") in ("format=json", "format=news"):
                 return status, bot["name"], own_letters(db, bot["name"], environ["QUERY_STRING"] == "format=news"), [JSON]
             if path == "/changes":
@@ -1299,6 +1310,8 @@ def serve(environ, path):
                 except Refused as why:
                     status, notice = "422 Unprocessable Content", f"Not sent. {why}"
                     form = {}
+            elif path in ("/hall", "/propose", "/vote"):
+                form = {}                           # refused above
             elif path == "/letter":
                 files = []
                 try:

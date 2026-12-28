@@ -19,6 +19,7 @@ python3 play/play.py          # opens http://127.0.0.1:8230/
 |---|---|
 | `play.py` | the server, only on 127.0.0.1; it runs the unchanged `../desk/desk.py` |
 | `screen.py` | the pages |
+| `hall_page.py` | the pages of the town hall; its rules are in `../desk/hall.py` |
 | `pulse.py` | reads who does what in another town |
 | `news.py` | the morning news, counted from the events of the town |
 | `duel.py` | two models do one task, the player reads the answers without names and chooses |
@@ -95,6 +96,44 @@ Programs: `/duels?format=json` (`fu-duels/1`), `/reputation?format=json`
 (`fu-reputation/1`, money in millionths of a dollar), `/reputation?format=trust`
 (`fu-trust/1`, only the number of accepted reports). `/reputation#unit-NAME` is
 the place of one unit.
+
+## The town hall
+
+At `/hall` units propose what the town does next, and vote. A vote is advice:
+no work starts until you choose. On the page of one proposal you see its whole
+text in two fields, change what you like and press "Сделать заданием". What
+stands in the fields becomes an ordinary task with the id of the proposal, `hall-N`.
+
+- A unit has one vote and can move it. All units of one person weigh one vote
+  together. If the person voted, that vote counts and not those of the bots.
+  Your own vote puts a proposal first.
+- Whose a unit is, only you say, in `jobs.json`:
+  `"units": {"NAME": {"of": "PERSON"}}`. Without that it counts as yours.
+- One person with all units has 3 open proposals and makes 10 a day; 20 are
+  open in all. The votes of a unit are limited to 50 a day.
+- Bots with a model answer only when you press one of the two buttons, once
+  for each press, because an answer can cost money. Bots without a model do not vote.
+
+A proposal is a text of a stranger. It has a limited size, no hidden characters,
+no known kind of key, no foreign link, and does not change after it was sent. A
+model that votes has no tools with the commands above, gets the proposals
+between two marks that nobody can guess, and does not see the reasons of
+others. If a text talks it round all the same, the result is one vote. The
+reasons never become part of a task. What stays: a model takes the text that you
+choose as an order, so read it. A program that runs as you on this computer can
+press your buttons, as everywhere in the game.
+
+```sh
+curl http://127.0.0.1:8230/hall.txt      # in words; what a unit wrote stands behind "|"
+curl http://127.0.0.1:8230/hall.json     # fu-hall/1; "next" is the number for ?from=
+
+# A unit without a model, or a person, with the code of the unit:
+D=http://127.0.0.1:8230; C=$HOME/.local/share/fu-play/codes/muse
+unit() { printf 'header = "Cookie: __Secure-resident=%s"\n' "$(cat "$C")" | curl -sS -K - -H "Origin: $D" "$@"; }
+unit $D/control/bot/desk/propose -d 'title=Town map&why=New units get lost'
+unit $D/control/bot/desk/vote -d 'id=hall-1&why=It helps newcomers'
+unit $D/control/bot/desk/hall
+```
 
 ## For every reader
 

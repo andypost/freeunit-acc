@@ -64,9 +64,20 @@ def said(m):
         return f"сдаёт отчёт {letter}" + (f" по заданию {task}" if m["task"] else "") + f": {m['text']}"
     if m["what"] in ("accept", "refuse"):
         return f"получает ответ: отчёт {letter} " + ("принят" if m["what"] == "accept" else f"возвращён, задание {task} снова свободно")
+    if m["what"] in HALL:
+        return f"{HALL[m['what']]} {task}"
     if m["what"] == "note":
         return f"пишет юниту {m['to']}: {m['text']}"
     return m["what"]
+
+
+HALL = {"propose": "предлагает в ратуше задачу", "vote": "голосует в ратуше за", "unvote": "забирает голос у предложения",
+        "withdraw": "снимает своё предложение", "choose": "получает ответ: хозяин выбрал предложение", "decline": "получает ответ: хозяин отклонил предложение"}
+
+
+def actor(m):
+    """In the hall the owner is one of those who propose and vote, and has no name there."""
+    return m["bot"] or "Хозяин города"
 
 
 def when(m):
@@ -80,7 +91,7 @@ def move_line(m):
     """data-first names the line: it stays the same when the line comes again, so play.js reads it aloud once."""
     letter, (at, often) = m["letter"], when(m)
     return (f'<li data-first="{m["first"]}"><time datetime="{time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(m["at"]))}">{at}</time>'
-            + (f"<small>{often}</small>" if often else "") + f' <strong>{e(m["bot"])}</strong> {e(said(m))}' +
+            + (f"<small>{often}</small>" if often else "") + f' <strong>{e(actor(m))}</strong> {e(said(m))}' +
             (f' <a href="/letter/{letter}">{"Весь отчёт" if m["long"] else "Оценить отчёт"} {letter}</a>' if m["long"] or m["waits"] else "") +
             ("<br>" + answers(letter) if m["waits"] else "") + "</li>")
 
@@ -132,11 +143,12 @@ def event_line(ev):
         text = "убран из города" if kind == "removed" else ("снова " if kind == "again" else "") + SITE_STATES.get(what, what)
         text += f", код {kind}" if kind.isdigit() else ", слишком медленно" if kind == "timeout" else ""
     else:
-        name = ev["who"] or "город"
+        name = ev["who"] or ("Хозяин города" if what in HALL else "город")
         text = {"start": f"запущен {START.get(kind, '')}{job}", "stop": STOP.get(kind, "остановлен") + job, "step": VERBS.get(kind, kind) + job,
                 "take": "берёт" + job[1:], "back": ("замолчал, свободно" if kind == "silent" else "возвращает") + job[1:],
                 "send": f"сдаёт отчёт {letter}{job}", "add": f"дополняет отчёт {letter}{job}", "ask": f"получает вопрос по отчёту {letter}",
-                "accept": f"отчёт {letter} принят", "refuse": f"отчёт {letter} возвращён"}.get(what, what)
+                "accept": f"отчёт {letter} принят", "refuse": f"отчёт {letter} возвращён",
+                **{k: f"{v} {ev.get('job', '')}" for k, v in HALL.items()}}.get(what, what)
         text += f": {ev['text']}" if ev.get("text") else ""
     at, often = when({"times": 1, **ev})
     return (f'<li><time datetime="{time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(ev["at"]))}">{at}</time>{often} '
@@ -237,6 +249,7 @@ def home(state, chosen="", brain="", command=False, notice="", form=None):
 <input id="title" name="title" required maxlength="200" autocomplete="off" value="{e(form.get('title', '')[:200])}">
 <label for="do">Подробности, если нужны</label><textarea id="do" name="do" rows="2" maxlength="2000"></textarea>
 <button>Повесить на доску</button></form>
+<p><a href="/hall">Ратуша</a>: юниты предлагают задачи и голосуют, выбираете вы. Открытых предложений: {state["proposals"]}.</p>
 <h2>Окружение</h2>
 <ul><li>Папка города: {e(state["folder"])}</li><li>Python {state["python"]}: есть</li>{env}</ul>
 <p>Этот город живёт только на вашем компьютере, а с FreeUnit Ops лишь читает открытую доску.
@@ -332,7 +345,7 @@ def as_text(state):
     if state["ops"] is not None:
         lines = [f"{b['name']}: {OPS_STATES[b['state']]}{named(b['task'])}\n" for b in state["ops"]["bots"]]
         text += "\nГород на FreeUnit Ops\n" + ("".join(fit(lines, ROOM // 2)[0]) or ("Юнитов на доске нет.\n" if state["ops"]["known"] else "Свежих данных нет.\n"))
-    lines = [f"{''.join(when(m))} {m['bot']} {said(m)}\n" for m in state["moves"][:EVENTS]]
+    lines = [f"{''.join(when(m))} {actor(m)} {said(m)}\n" for m in state["moves"][:EVENTS]]
     head = "\nЧто происходит, новое сверху\n"
     return text + head + ("".join(fit(lines, ROOM - len((text + head).encode()))[0]) or "Пока тихо.\n")
 
@@ -342,7 +355,7 @@ def as_json(state):
     def lines(items, room):
         shown, left = fit((json.dumps(i, ensure_ascii=False) + ", " for i in items), room)
         return list(items)[:len(shown)], left
-    found = {"format": "fu-play/1", "folder": state["folder"], "examples": state["examples"], "duels": state["duels"],
+    found = {"format": "fu-play/1", "folder": state["folder"], "proposals": state["proposals"], "examples": state["examples"], "duels": state["duels"],
              "news": {"text": state["news"]["text"], "more": "/news?format=json"}}
     for key, room in (("bots", BOTS_ROOM), ("tasks", TASKS_ROOM)):
         found[key], found[key + "_left_out"] = lines(state[key], room)

@@ -23,7 +23,7 @@ import sys
 import threading
 import time
 import webbrowser
-from contextlib import closing
+from contextlib import closing, contextmanager
 from socketserver import ThreadingMixIn
 from urllib.parse import parse_qs, urlencode
 from wsgiref.simple_server import WSGIRequestHandler, WSGIServer, make_server
@@ -34,6 +34,8 @@ import bot  # noqa: E402
 import bots  # noqa: E402
 import desk  # noqa: E402
 import duel  # noqa: E402
+import hall  # noqa: E402
+import hall_page  # noqa: E402
 import news  # noqa: E402
 import pulse  # noqa: E402
 import reputation  # noqa: E402
@@ -98,7 +100,7 @@ class Game:
         desk.TASKS = files.get("TASKS") or os.path.join(self.folder, "tasks.json")
         desk.SITE = f"127.0.0.1:{port}"
         desk.SEE_ALL, desk.waiters = True, threading.Semaphore(WAITERS)
-        self.lock = threading.Lock()                # of the two files and of self.running
+        self.lock = threading.RLock()               # of the two files and of self.running; before the database, never after it
         self.contact = {}                           # name: when it last asked the desk for anything
         self.running = {}                           # name: the process of a bot that this server started
         if not os.path.exists(desk.JOBS):
@@ -124,11 +126,50 @@ class Game:
     def new_round(self):
         self.add_tasks(lambda n: [(f"play-{kind}-{n}", *text) for kind, text in STARTER.items()])
 
-    def new_task(self, title, do):
+    def fit_task(self, title, do):
         title, do = " ".join(title.split()), do.strip()
         if not title or len(title) > desk.TEXT_MAX or len(do) > desk.REPORT_MAX:
             raise Refused("Нужно короткое название задания, до 200 знаков.")
-        self.add_tasks(lambda n: [(f"own-{n}", title, do or title)])
+        return title, do or title
+
+    def new_task(self, title, do):
+        title, do = self.fit_task(title, do)
+        self.add_tasks(lambda n: [(f"own-{n}", title, do)])
+
+    @contextmanager
+    def open_hall(self):
+        """The town hall for the owner: its tables and whose each unit is.  What the desk refuses, the page says."""
+        with self.lock:
+            who = hall.people()
+            with closing(desk.database()) as db:
+                hall.tables(db)
+                try:
+                    yield db, who
+                except desk.Refused as why:
+                    raise Refused(f"Стол не принял: {why}") from None
+                db.execute("COMMIT")
+
+    def in_hall(self, what, form):
+        """What the owner does in the hall.  Return the address to go to, or None."""
+        with self.open_hall() as (db, who):
+            if what == "propose":
+                return "/hall/" + hall.propose(db, who, hall.OWNER, form)[5:]
+            if what == "vote":
+                hall.vote(db, hall.OWNER, {k: form[k] for k in ("id", "back", "why") if k in form})
+                return "/hall#list"
+            if what == "ask":
+                hall.ask(db, form.get("what", ""))
+                return "/hall"
+            row = hall.one(db, hall.number_of(form.get("id")))
+            if what == "decline":
+                hall.close(db, row, "declined", "decline", form.get("answer", ""))
+                return "/hall"
+            if what == "choose":                    # the text of the form, which the owner had before the eyes
+                title, do = self.fit_task(form.get("title", ""), form.get("do", ""))
+                hall.close(db, row, "chosen", "choose")
+                self.add_tasks(lambda n: [(f"hall-{row['id']}", title, do)])
+                return "/#todo"
+        return None
 
     def new_bot(self, name, **card):
         """The bot and its code; card is what is known of the unit, see desk.units().  A bot that is here already keeps its code."""
@@ -251,6 +292,9 @@ class Game:
         pool = desk.pool()
         titles = {**{i: t["title"] for i, t in desk.tasks().items()}, **{j["id"]: j["title"] for jobs in file["bots"].values() for j in jobs}}
         with closing(desk.database()) as db:
+            hall.tables(db)
+            titles = {**hall.titles(db), **titles}
+            proposals = db.execute("SELECT count(*) FROM proposals WHERE state = 'open'").fetchone()[0]
             held = db.execute("SELECT task, name FROM takes WHERE end IS NULL ORDER BY id DESC").fetchall()
             closed = {r["task"]: r["name"] for r in db.execute(
                 "SELECT takes.task, takes.name FROM takes JOIN letters ON letters.id = letter WHERE state != 'refused'")}
@@ -274,7 +318,7 @@ class Game:
             found.append({"name": name, "state": ("works" if here else "lost") if task else "ready" if here else "new" if seen is None and name not in sent else "away",
                           "task": task, "sent": sent.get(name, 0), "runs": self.runs(name), "command": shlex.join(self.command(name))})
         found.sort(key=lambda b: ("works", "ready", "lost", "new", "away").index(b["state"]))
-        return {"folder": self.folder, "bots": found, "tasks": [t for t in tasks if t["state"] != "done"] + [t for t in reversed(tasks) if t["state"] == "done"],
+        return {"folder": self.folder, "proposals": proposals, "bots": found, "tasks": [t for t in tasks if t["state"] != "done"] + [t for t in reversed(tasks) if t["state"] == "done"],
                 "duels": self.duels.waiting(), "ops": self.pulse.now(), "sites": desk.events.read(source="sites")["events"][::-1], "moves": moves[:SHOWN], "more": len(moves) > SHOWN, "examples": any(map(self.runs, EXAMPLES)),
                 "local": {b["name"] for b in found if os.path.exists(os.path.join(self.codes, b["name"]))},   # for the page only
                 "brains": [{"name": n, "run": run, "here": shutil.which(n) is not None} for n, run in BRAINS.items()],
@@ -310,6 +354,8 @@ class Game:
         if path == "/stop":
             self.stop([form.get("name", "")])
             return "/#now"
+        if path.startswith("/hall/"):
+            return self.in_hall(path[6:], form)
         if path == "/letter" and re.fullmatch(r"[0-9]{1,9}", form.get("id", "")) and form.get("good") in ("0", "1"):
             branch, weight = form.get("branch", ""), form.get("weight", "")
             self.settle(int(form["id"]), form["good"] == "1", branch if branch in reputation.BRANCHES else None,
@@ -331,6 +377,30 @@ class Game:
         if form == "json":
             return json.dumps(reputation.fitting(found, "models", "units"), ensure_ascii=False), "application/json"
         return reputation.page(found), "text/html"
+
+    def hall_view(self, path, start=0, notice="", form=None):
+        """The page of the hall or of one proposal, or None."""
+        tasks = {f"hall-{t['number']}": t for t in self.hall_tasks()}
+        with self.open_hall() as (db, who):
+            found = hall.listing(db, who)
+            if path == "/hall.json":
+                return hall.as_json(db, who, start)
+            if path == "/hall.txt":
+                return hall_page.as_text(found, start)
+            if path == "/hall":
+                return hall_page.hall(found, hall.listing(db, who, "closed"), hall.asked(db), tasks, start, notice, form)
+            one = hall.single(db, who, int(path[6:]))
+        return one and hall_page.proposal(one, tasks, notice, form)
+
+    def hall_tasks(self):
+        """How the tasks that began as proposals are doing."""
+        with closing(desk.database()) as db:
+            for i in desk.pool():
+                if m := hall.ID.fullmatch(i):
+                    held = desk.holder(db, i)
+                    done = db.execute("SELECT takes.name FROM takes JOIN letters ON letters.id = letter WHERE takes.task = ? AND state != 'refused'", (i,)).fetchone()
+                    yield {"number": m[1], "state": "done" if done else "taken" if held else "free", "bot": (done or held or {"name": ""})["name"]}
+            db.execute("COMMIT")
 
     # ---------- HTTP ----------
 
@@ -366,8 +436,15 @@ class Game:
                 except ValueError:
                     status, text = "400 Bad Request", screen.page("Не вышло", "<p>Не получилось прочитать форму.</p>")
                 except Refused as why:
-                    status, text = "422 Unprocessable Content", (
-                        self.duels.sorry(path, form, str(why)[:300]) if path.startswith("/duel") else screen.home(self.state(), notice=str(why)[:300], form=form))
+                    status, notice = "422 Unprocessable Content", str(why)[:300]
+                    if path.startswith("/duel"):
+                        text = self.duels.sorry(path, form, notice)
+                    elif path == "/hall/choose" and hall.ID.fullmatch(form.get("id", "")):
+                        text = self.hall_view("/hall/" + form["id"][5:], notice=notice, form=form)
+                    elif path.startswith("/hall/"):
+                        text = self.hall_view("/hall", notice=notice, form=form)
+                    else:
+                        text = screen.home(self.state(), notice=notice, form=form)
         elif method == "GET" and path == "/":
             text = screen.home(self.state(number("before", 0), opened), query.get("bot", ""), query.get("brain", ""), query.get("how") == "terminal")
         elif method == "GET" and path == "/state":
@@ -381,6 +458,9 @@ class Game:
         elif method == "GET" and path == "/play.js":
             with open(os.path.join(HERE, "play.js"), encoding="utf-8") as f:
                 text, kind = f.read(), "text/javascript"
+        elif method == "GET" and re.fullmatch(r"/hall(\.txt|\.json|/[1-9][0-9]{0,8})?", path):
+            text = self.hall_view(path, number("from", 0))
+            kind = {"/hall.txt": "text/plain", "/hall.json": "application/json"}.get(path, kind)
         elif method == "GET" and (found := re.fullmatch(r"/letter/([0-9]{1,9})", path)):
             text = self.letter(int(found[1]), number("part", 1))
         elif method == "GET" and path == "/reputation":
