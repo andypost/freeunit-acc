@@ -124,6 +124,9 @@ jobs:
       - name: Tests of unitctl-town
         run: python3 -I -m unittest discover -s town/tests -v
 
+      - name: Tests of the game for one player
+        run: python3 -I -m unittest discover -s play/tests -v
+
   # The checks of the town.  The way through a real FreeUnit is not run here:
   # it needs the wasm-wasi-component module, see docs/checks.md.
   checks:
