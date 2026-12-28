@@ -25,7 +25,10 @@ import time
 from contextlib import closing
 
 import bots
-import desk
+from office import conf
+from office.conf import Refused
+from office.text import clean, one_line
+from office.store import database, job_file, move
 
 ROOM = 14_000                                       # bytes of one answer
 TITLE, DO, WHY = 120, 600, 160                      # characters
@@ -51,7 +54,7 @@ def tables(db):
 
 def people():
     """Who has access now, and whose it is: {name: person}.  Read this before the file of the desk is open."""
-    units = desk.job_file().get("units", {})
+    units = job_file().get("units", {})
     with closing(bots.database()) as db:
         found = {r["name"]: r["name"] if r["kind"] == "person" else units.get(r["name"], {}).get("of") or OWNER
                  for r in db.execute("SELECT name, kind FROM contributors WHERE final_end > ?", (int(time.time()),))}
@@ -62,7 +65,7 @@ def people():
 def number_of(text):
     found = ID.fullmatch(text or "")
     if not found:
-        raise desk.Refused("Name a proposal by its id, like hall-3.")
+        raise Refused("Name a proposal by its id, like hall-3.")
     return int(found[1])
 
 
@@ -71,37 +74,37 @@ def plain(text, limit, what, lines=False):
     if not lines:
         text = " ".join(text.split())
     if len(text) > limit:
-        raise desk.Refused(f"The {what} has {len(text)} characters, at most {limit} fit.")
+        raise Refused(f"The {what} has {len(text)} characters, at most {limit} fit.")
     # As in a note: a foreign link is an invitation to go and read orders there.
     if re.search(r"\bfu[dik]_", text) or not all(
-            desk.LINKS.fullmatch(word.strip("()<>«»\"',.;:!?")) for word in text.split()
-            if "//" in word or "www." in word.lower() or desk.BARE_LINK.search(word)):
-        raise desk.Refused("No code and no foreign link here: only github.com, freeunit.org and the town.")
-    return desk.clean(text)
+            conf.LINKS.fullmatch(word.strip("()<>«»\"',.;:!?")) for word in text.split()
+            if "//" in word or "www." in word.lower() or conf.BARE_LINK.search(word)):
+        raise Refused("No code and no foreign link here: only github.com, freeunit.org and the town.")
+    return clean(text)
 
 
 def propose(db, who, name, form):
     """Return the id of the new proposal."""
-    title, do = desk.one_line(plain(form.get("title"), TITLE, "title"), TITLE), plain(form.get("do"), DO, "text", True)
+    title, do = one_line(plain(form.get("title"), TITLE, "title"), TITLE), plain(form.get("do"), DO, "text", True)
     why = plain(form.get("why"), WHY, "reason")
     if not why and name != OWNER:
-        raise desk.Refused("Say in one sentence why the town needs it.")
+        raise Refused("Say in one sentence why the town needs it.")
     now, rows = int(time.time()), db.execute("SELECT * FROM proposals").fetchall()
     live = [r for r in rows if r["state"] == "open"]
     # A removed contributor still counts for its person, else removing and inviting would make new room.
-    units = desk.job_file().get("units", {})
+    units = job_file().get("units", {})
     same = [r for r in rows if who.get(r["name"], units.get(r["name"], {}).get("of") or OWNER) == who[name]]
     if any(r["title"].casefold() == title.casefold() for r in live):
-        raise desk.Refused("The same proposal is open already. Vote for it.")
+        raise Refused("The same proposal is open already. Vote for it.")
     if name != OWNER:                               # the owner is not limited by the bots of the town, nor by its own
         if len(live) >= OPEN_MAX:
-            raise desk.Refused(f"{OPEN_MAX} proposals are open already. Vote for one of them.")
+            raise Refused(f"{OPEN_MAX} proposals are open already. Vote for one of them.")
         if sum(r["state"] == "open" for r in same) >= OPEN_EACH:
-            raise desk.Refused(f"One person with all its bots has at most {OPEN_EACH} open proposals. Take one back first.")
+            raise Refused(f"One person with all its bots has at most {OPEN_EACH} open proposals. Take one back first.")
         if sum(r["time"] > now - bots.DAY for r in same) >= DAY_EACH:
-            raise desk.Refused(f"One person with all its bots makes at most {DAY_EACH} proposals a day.")
+            raise Refused(f"One person with all its bots makes at most {DAY_EACH} proposals a day.")
     number = db.execute("INSERT INTO proposals (name, time, title, do, uid) VALUES (?, ?, ?, ?, ?)", (name, now, title, do, bots.uid())).lastrowid
-    desk.move(db, "propose", name, f"hall-{number}")
+    move(db, "propose", name, f"hall-{number}")
     put(db, name, number, why, now)
     answer_to(db, name, "propose")
     return f"hall-{number}"
@@ -122,32 +125,32 @@ def drop(db, name):
 def one(db, number):
     row = db.execute("SELECT * FROM proposals WHERE id = ?", (number,)).fetchone()
     if row is None:
-        raise desk.Refused("There is no proposal with this id.")
+        raise Refused("There is no proposal with this id.")
     if row["state"] != "open":
-        raise desk.Refused(f"The proposal hall-{number} is closed.")
+        raise Refused(f"The proposal hall-{number} is closed.")
     return row
 
 
 def vote(db, name, form):
     if form.get("back"):
         if gone := drop(db, name):
-            desk.move(db, "unvote", name, f"hall-{gone}")
+            move(db, "unvote", name, f"hall-{gone}")
         return
     number, why, now = one(db, number_of(form.get("id")))["id"], plain(form.get("why"), WHY, "reason"), int(time.time())
     if not why and name != OWNER:
-        raise desk.Refused("Say in one sentence why you are for it.")
+        raise Refused("Say in one sentence why you are for it.")
     db.execute("DELETE FROM vote_log WHERE time <= ?", (now - bots.DAY,))
     if name != OWNER and db.execute("SELECT count(*) FROM vote_log WHERE name = ?", (name,)).fetchone()[0] >= VOTES_DAY:
-        raise desk.Refused(f"At most {VOTES_DAY} votes a day.")
+        raise Refused(f"At most {VOTES_DAY} votes a day.")
     put(db, name, number, why, now)
     answer_to(db, name, "vote")
-    desk.move(db, "vote", name, f"hall-{number}")
+    move(db, "vote", name, f"hall-{number}")
 
 
 def withdraw(db, name, form):
     row = one(db, number_of(form.get("back")))
     if row["name"] != name:
-        raise desk.Refused("Only the author or the owner of the town closes a proposal.")
+        raise Refused("Only the author or the owner of the town closes a proposal.")
     close(db, row, "withdrawn", "withdraw")
 
 
@@ -155,13 +158,13 @@ def close(db, row, state, what, answer=""):
     """Closed for good.  "answer" is a sentence of the owner."""
     db.execute("UPDATE proposals SET state = ?, end = ?, answer = ? WHERE id = ?",
                (state, int(time.time()), plain(answer, WHY, "answer"), row["id"]))
-    desk.move(db, what, row["name"], f"hall-{row['id']}")
+    move(db, what, row["name"], f"hall-{row['id']}")
 
 
 def ask(db, what):
     """The owner wants an answer of every bot.  A bot with a model answers once: it costs money, so nobody votes unasked."""
     if what not in ASKS:
-        raise desk.Refused("Ask for: " + ", ".join(ASKS) + ".")
+        raise Refused("Ask for: " + ", ".join(ASKS) + ".")
     db.execute("INSERT INTO asks (what, time) VALUES (?, ?)", (what, int(time.time())))
 
 
@@ -256,7 +259,7 @@ def as_json(db, who, start=0, name=None):
 def serve(name, path, query, form=None):
     """What a contributor asks for at the desk: the JSON, or None after a form."""
     who = people()
-    with closing(desk.database()) as db:
+    with closing(database()) as db:
         tables(db)
         if path == "/hall":
             start = re.search(r"(?:^|&)from=([0-9]{1,4})(?:&|$)", query)

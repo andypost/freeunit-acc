@@ -21,6 +21,7 @@ sys.path.insert(0, os.path.dirname(HERE))
 
 import bots  # noqa: E402
 import desk  # noqa: E402
+from office import owner  # noqa: E402
 
 HOST = "desk.test"
 
@@ -246,18 +247,18 @@ class Owner(Desk):
         self.assertEqual(status, 303)
 
     def test_a_letter_that_the_bus_did_not_take_waits_again(self):
-        self.addCleanup(setattr, desk, "to_bus", desk.to_bus)
+        self.addCleanup(setattr, owner, "to_bus", owner.to_bus)
 
         def fail(*args):
             raise SystemExit("the bus did not take it")
 
-        desk.to_bus = fail
+        owner.to_bus = fail
         muse = self.resident("muse")
         letter = self.send(muse, "m1")
         with self.assertRaises(SystemExit):
             self.owner(desk.main, "accept", str(letter), "1/2")
         self.assertIn(f"{letter} ", self.owner(desk.main, "list"))
-        desk.to_bus = lambda *args: "line"
+        owner.to_bus = lambda *args: "line"
         self.owner(desk.main, "accept", str(letter), "1/2")
 
     def test_a_head_request_does_not_mark_changes_as_read(self):

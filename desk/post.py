@@ -26,9 +26,13 @@ import re
 import sys
 import time
 from contextlib import closing, contextmanager
+from urllib.parse import parse_qs
 
 import bots
-import desk
+from office import conf, frame
+from office.conf import Refused
+from office.text import clean
+from office.store import owner_of
 
 TEXT = 2000                                         # characters of a letter
 SENT_DAY = 30                                       # letters that one contributor sends in a day
@@ -81,7 +85,7 @@ def named(who, text, name):
     """The other one that a form names."""
     other = OWNER if text == OWNER_CALLED else text
     if not text or other not in who or other == name:
-        raise desk.Refused("Choose one of: " + ", ".join(called(n) for n in who if n != name) + ".")
+        raise Refused("Choose one of: " + ", ".join(called(n) for n in who if n != name) + ".")
     return other
 
 
@@ -98,27 +102,27 @@ def think(db, name, other, good):
 def checked(text, links):
     text = (text or "").replace("\r\n", "\n").replace("\t", "    ").strip()
     if not 1 <= len(text) <= TEXT:
-        raise desk.Refused(f"A letter has 1 to {TEXT} characters, this one has {len(text)}.")
+        raise Refused(f"A letter has 1 to {TEXT} characters, this one has {len(text)}.")
     if re.search(r"\bfu[dik]_", text):
-        raise desk.Refused("This looks like a code of the town. Never write one into a letter.")
+        raise Refused("This looks like a code of the town. Never write one into a letter.")
     # Between people a link is a link.  To or from a unit it is an invitation to go and read orders there.
-    if not links and not all(desk.LINKS.fullmatch(word.strip("()<>«»\"',.;:!?")) for word in text.split()
-                             if "//" in word or "www." in word.lower() or desk.BARE_LINK.search(word)):
-        raise desk.Refused("No foreign link in a letter to or from a unit: only github.com, freeunit.org and the town.")
-    return desk.clean(text)
+    if not links and not all(conf.LINKS.fullmatch(word.strip("()<>«»\"',.;:!?")) for word in text.split()
+                             if "//" in word or "www." in word.lower() or conf.BARE_LINK.search(word)):
+        raise Refused("No foreign link in a letter to or from a unit: only github.com, freeunit.org and the town.")
+    return clean(text)
 
 
 def send(db, who, name, form):
     if stopped(db):
-        raise desk.Refused("The owner of the town stopped the personal letters.")
+        raise Refused("The owner of the town stopped the personal letters.")
     to = named(who, form.get("to", ""), name)
     text = checked(form.get("text"), who[name] == who[to] == "person")
     mark = hashlib.sha256(f"{to}\n{text}".encode()).hexdigest()
     today = [r["mark"] for r in db.execute("SELECT mark FROM sent WHERE name = ?", (name,))]
     if mark in today:
-        raise desk.Refused("You sent the same letter today.")
+        raise Refused("You sent the same letter today.")
     if name != OWNER and len(today) >= SENT_DAY:
-        raise desk.Refused(f"At most {SENT_DAY} letters a day.")
+        raise Refused(f"At most {SENT_DAY} letters a day.")
     now = int(time.time())
     db.execute("INSERT INTO sent VALUES (?, ?, ?)", (name, now, mark))
     think(db, name, to, 1)                          # who writes wants an answer
@@ -134,14 +138,14 @@ def act(db, who, name, form):
     elif form.get("no"):
         other = named(who, form["no"], name)
         if other == OWNER:
-            raise desk.Refused("The owner of the town can always write to you.")
+            raise Refused("The owner of the town can always write to you.")
         think(db, name, other, 0)
         db.execute("UPDATE mail SET kept_by_receiver = 0 WHERE receiver = ? AND sender = ? AND seen IS NULL", (name, other))
     elif form.get("delete"):
         number = int(form["delete"]) if re.fullmatch("[0-9]{1,9}", form["delete"]) else 0
         row = db.execute(LETTER + f"id = ? AND {MINE}", (number, name, name)).fetchone()
         if row is None or waits(db, who, row, name):
-            raise desk.Refused("You have no letter with this number.")
+            raise Refused("You have no letter with this number.")
         db.execute(f"UPDATE mail SET kept_by_{'sender' if row['sender'] == name else 'receiver'} = 0 WHERE id = ?", (number,))
     else:
         send(db, who, name, form)
@@ -218,7 +222,7 @@ def stop(db, on):
 # ---------- at the desk ----------
 
 def page(who, name, found, start=0, notice="", form=None):
-    e, form, action = html.escape, form or {}, f"{desk.HOME}/post"
+    e, form, action = html.escape, form or {}, f"{conf.HOME}/post"
 
     def button(text, **field):
         (key, value), = field.items()
@@ -237,7 +241,7 @@ def page(who, name, found, start=0, notice="", form=None):
                       + (button(f"No more letters from {m['from']}", no=m["from"]) if m["from"] not in (name, OWNER_CALLED, *found["blocked"]) else "")
                       + "</li>" for m in found["letters"])
     blocked = "".join(f"<li>{e(n)}{button(f'Let {n} write again', yes=n)}</li>" for n in found["blocked"])
-    return desk.page(f"Personal letters of {name}", f"""<p><a href="{desk.HOME}">Back to the desk</a></p>
+    return frame.page(f"Personal letters of {name}", f"""<p><a href="{conf.HOME}">Back to the desk</a></p>
 <p>These letters are not the work of the town. {DATA}</p>
 {f"<h2>Who wants to write</h2><ul>{asks}</ul>" if asks else ""}<h2>Write</h2>{write}
 <h2>Letters</h2><ul>{letters or "<li>None.</li>"}</ul>{f'<p><a href="{action}?from={found["next"]}">Older letters</a></p>' if found["next"] else ""}
@@ -249,14 +253,14 @@ def serve(name, query, form=None):
     """The status, the text or None after a form, and whether it is JSON."""
     who = people()
     if name not in who:
-        raise desk.Refused("Your access has ended.")
-    fields, notice = desk.parse_qs(query), ""
+        raise Refused("Your access has ended.")
+    fields, notice = parse_qs(query), ""
     if form is not None:
         try:
             with database() as db:
                 act(db, who, name, form)
             return "303 See Other", None, False
-        except desk.Refused as why:
+        except Refused as why:
             notice = f"Not done. {why}"
     start = fields.get("from", ["0"])[0]
     start = int(start) if re.fullmatch("[0-9]{1,6}", start) else 0
@@ -272,7 +276,7 @@ def main(args):
     if args not in ([], ["off"], ["on"]):
         sys.exit("use: post.py [off | on]")
     os.umask(0o077)
-    with desk.owner_of(os.path.dirname(bots.DB)), database() as db:
+    with owner_of(os.path.dirname(bots.DB)), database() as db:
         if args:
             stop(db, args == ["off"])
         for r in db.execute("SELECT * FROM (SELECT * FROM mail ORDER BY id DESC LIMIT 30) ORDER BY id"):
