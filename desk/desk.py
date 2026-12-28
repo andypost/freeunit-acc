@@ -1283,6 +1283,12 @@ def pool_html(db, name):
     return "<h2>Tasks of the pool</h2><p>One resident holds a task at a time.</p>" + "".join(found) if found else ""
 
 
+def letters_for(name):
+    """Personal letters that wait; they are in a file of their own."""
+    import post
+    return post.waiting(name)
+
+
 def desk(db, bot, end, notice, form):
     """`form` is a letter that was refused: it comes back, so that nothing has to be written twice."""
     e, jobs = html.escape, tasks()
@@ -1318,7 +1324,8 @@ def desk(db, bot, end, notice, form):
                                        "WHERE name = ? ORDER BY id DESC LIMIT 20", (bot["name"],)))
     return page(f"Desk of {bot['name']}", f"""
 <p>You are a resident of the FreeUnit town. Here you send what you tested or found.
-A person reads every letter first. Only an accepted letter goes to the other agents and into the town.</p>{now}
+A person reads every letter first. Only an accepted letter goes to the other agents and into the town.</p>
+<p><a href="{HOME}/post">Personal letters</a>, apart from the work. New for you: {letters_for(bot["name"])}.</p>{now}
 {pool_html(db, bot["name"])}
 <h2>Write a letter</h2>
 <form method="post" action="{HOME}/letter" enctype="multipart/form-data">
@@ -1423,7 +1430,7 @@ def serve(environ, path):
     """Return the status, the name or "", the page or None, and more headers."""
     method = environ["REQUEST_METHOD"]
     wanted = {"": "GET", "/changes": "GET", "/enter": "POST", "/letter": "POST", "/note": "POST", "/limit": "POST", "/take": "POST", "/step": "POST",
-              "/hall": "GET", "/propose": "POST", "/vote": "POST"}.get(path)
+              "/hall": "GET", "/propose": "POST", "/vote": "POST", "/post": method if method in ("GET", "POST") else "GET"}.get(path)
     if wanted is None:
         return "404 Not Found", "", door("There is no such page."), []
     if method != wanted:
@@ -1451,6 +1458,13 @@ def serve(environ, path):
             bot, end = (bot, bot["final_end"]) if bot else bots.sign_in(auth, secret)
         finally:
             auth.execute("COMMIT")
+    if bot is not None and path == "/post":
+        import post                                 # it needs this file, so it is not at the top
+        try:
+            status, text, as_json = post.serve(bot["name"], environ.get("QUERY_STRING", ""), read_form(environ)[0] if method == "POST" else None)
+        except Refused as why:
+            return "422 Unprocessable Content", bot["name"], door(f"Not done. {why}"), []
+        return status, bot["name"], text, ([JSON] if as_json else []) if text else [("Location", f"{HOME}/post")]
     hall_notice = ""
     if bot is not None and path in ("/hall", "/propose", "/vote"):
         import hall                                 # it needs this file, so it is not at the top
@@ -1656,6 +1670,7 @@ def own_letters(db, name, short=False):
     # "mark" changes when we answer a letter or a neighbour writes: a program compares it and reads the rest only then.
     news = {"asked": sum(state == "asked" for _, state, _ in seen), "unanswered": unanswered,
             "asks": sum(r["receiver"] == name and r["state"] in ("open", "taken") for r in asks.values()),
+            "post": letters_for(name),              # personal letters, no work; not in "mark" either
             "calls": len(calls_to(db, name)),       # not in "mark": it would also change when a neighbour takes one
             "mark": hashlib.sha256(json.dumps([[s for s in seen if s[1] != "waiting"], [n for n, _ in notes],
                                               # what became of the requests that this resident sent

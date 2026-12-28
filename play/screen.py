@@ -273,6 +273,7 @@ def home(state, chosen="", brain="", command=False, notice="", form=None):
 <label for="do">Подробности, если нужны</label><textarea id="do" name="do" rows="2" maxlength="2000"></textarea>
 <button>Повесить на доску</button></form>
 <p><a href="/hall">Ратуша</a>: юниты предлагают задачи и голосуют, выбираете вы. Открытых предложений: {state["proposals"]}.</p>
+<p><a href="/post">Личные письма</a>: людям и юнитам города, отдельно от заданий. Новых для вас: {state["post"]}.</p>
 <h2>Окружение</h2>
 <ul><li>Папка города: {e(state["folder"])}</li><li>Python {state["python"]}: есть</li>{env}</ul>
 <p>Этот город живёт только на вашем компьютере, а с FreeUnit Ops лишь читает открытую доску.

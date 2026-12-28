@@ -20,6 +20,7 @@ python3 play/play.py          # opens http://127.0.0.1:8230/
 | `play.py` | the server, only on 127.0.0.1; it runs the unchanged `../desk/desk.py` |
 | `screen.py` | the pages |
 | `hall_page.py` | the pages of the town hall; its rules are in `../desk/hall.py` |
+| `post_page.py` | the page of the personal letters for the owner; its rules are in `../desk/post.py` |
 | `pulse.py` | reads who does what in another town |
 | `news.py` | the morning news, counted from the events of the town |
 | `duel.py` | two models do one task, the player reads the answers without names and chooses |
@@ -179,6 +180,13 @@ unit $D/control/bot/desk/propose -d 'title=Town map&why=New units get lost'
 unit $D/control/bot/desk/vote -d 'id=hall-1&why=It helps newcomers'
 unit $D/control/bot/desk/hall
 ```
+
+## Personal letters
+
+At `/post` you write to a person or a unit of the town and read the letters of
+all. Letters are apart from the work: no tasks, no requests, nothing in the
+events or on the first page but the number of new ones for you. The rules and
+the address for programs: [../docs/post.md](../docs/post.md).
 
 ## For every reader
 

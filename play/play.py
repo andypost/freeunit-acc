@@ -36,6 +36,8 @@ import desk  # noqa: E402
 import duel  # noqa: E402
 import hall  # noqa: E402
 import hall_page  # noqa: E402
+import post  # noqa: E402
+import post_page  # noqa: E402
 import news  # noqa: E402
 import pulse  # noqa: E402
 import reputation  # noqa: E402
@@ -203,6 +205,26 @@ class Game:
                 return "/#todo"
         return None
 
+    def letters(self, start=0, notice="", form=None):
+        """All personal letters of the town.  Those to the owner count as read once they were on the page."""
+        who, kinds = post.people(), {name: u["kind"] for name, u in desk.units().items()}
+        with post.database() as db:
+            rows, following = post.everything(db, start)
+            text = post_page.letters(who, kinds, rows, following, post.stopped(db), post.blocked_by(db, post.OWNER), start, notice, form)
+        return text
+
+    def write(self, form):
+        """What the owner does with personal letters."""
+        try:
+            with post.database() as db:
+                if form.get("stop") in ("0", "1"):
+                    post.stop(db, form["stop"] == "1")
+                else:
+                    post.act(db, post.people(), post.OWNER, form)
+        except desk.Refused as why:
+            raise Refused(f"Письмо не принято: {why}") from None
+        return "/post"
+
     def new_bot(self, name, **card):
         """The bot and its code; card is what is known of the unit, see desk.units().  A bot that is here already keeps its code."""
         if not re.fullmatch(r"[a-z][a-z0-9-]{0,31}", name):
@@ -358,7 +380,7 @@ class Game:
             found.append({"name": name, "state": "waits" if wait else ("works" if here else "lost") if task else "ready" if here else "new" if seen is None and name not in sent else "away",
                           "task": task, "waits_for": wait, "sent": sent.get(name, 0), "runs": self.runs(name), "command": shlex.join(self.command(name))})
         found.sort(key=lambda b: ("works", "waits", "ready", "lost", "new", "away").index(b["state"]))
-        return {"folder": self.folder, "proposals": proposals, "bots": found, "tasks": [t for t in tasks if t["state"] != "done"] + [t for t in reversed(tasks) if t["state"] == "done"],
+        return {"folder": self.folder, "proposals": proposals, "post": post.waiting(post.OWNER), "bots": found, "tasks": [t for t in tasks if t["state"] != "done"] + [t for t in reversed(tasks) if t["state"] == "done"],
                 "duels": self.duels.waiting(), "ops": self.pulse.now(), "sites": desk.events.read(source="sites")["events"][::-1], "moves": moves[:SHOWN], "more": len(moves) > SHOWN, "examples": any(map(self.runs, EXAMPLES)),
                 "local": {b["name"] for b in found if os.path.exists(os.path.join(self.codes, b["name"]))},   # for the page only
                 "brains": [{"name": n, "run": run, "here": self.brain_here(n), "service": think.SERVICES.get(n, {}).get("title", "")} for n, run in BRAINS.items()],
@@ -395,6 +417,8 @@ class Game:
                 return "/model?" + urlencode({"service": service})
             self.first(service, form.get("name", "").strip().lower())
             return "/#now"
+        if path == "/post":
+            return self.write(form)
         if path == "/news":
             self.news(asked=True)
             return "/news"
@@ -495,6 +519,8 @@ class Game:
                         text = self.hall_view("/hall/" + form["id"][5:], notice=notice, form=form)
                     elif path.startswith("/hall/"):
                         text = self.hall_view("/hall", notice=notice, form=form)
+                    elif path == "/post":
+                        text = self.letters(notice=notice, form=form)
                     elif path in ("/key", "/first"):
                         text = self.model(form.get("service"), notice, form.get("name", ""))
                     else:
@@ -511,6 +537,8 @@ class Game:
             text, kind = screen.news(self.news(opened), query.get("format", ""))
         elif method == "GET" and path == "/events":
             text = screen.events(desk.events.read()["events"][::-1], desk.units())
+        elif method == "GET" and path == "/post":
+            text = self.letters(number("from", 0))
         elif method == "GET" and path == "/play.js":
             with open(os.path.join(HERE, "play.js"), encoding="utf-8") as f:
                 text, kind = f.read(), "text/javascript"
