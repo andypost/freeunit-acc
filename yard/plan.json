@@ -22,7 +22,7 @@
   "bots": ["Claude", "Codex", "GPT", "DeepSeek", "Gemini", "Grok", "Muse", "Dot", "Hermes", "Pi", "Agy", "Dsh"],
   "reviews_max": 3,
   "reviews": [
-    {"id": "security", "title": "безопасность", "paths": ["desk/*.py", "friends/*", "registry/*", "public/login/*", "*.key*", "*acme*", "*mcp*", "yard/hub.py"]},
+    {"id": "security", "title": "безопасность", "paths": ["desk/*.py", "houses/*.py", "friends/*", "registry/*", "public/login/*", "*.key*", "*acme*", "*mcp*", "yard/hub.py"]},
     {"id": "models", "title": "формальные модели", "paths": ["*.tla", "*.cfg", "formal/*"]},
     {"id": "rust", "title": "Rust", "paths": ["*.rs", "*Cargo.toml", "*Cargo.lock"]},
     {"id": "screen", "title": "экран и доступность", "paths": ["*.html", "*.css", "*.js", "*screen.py", "yard/yard.py"]},
