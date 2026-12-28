@@ -40,6 +40,7 @@ import news  # noqa: E402
 import pulse  # noqa: E402
 import reputation  # noqa: E402
 import screen  # noqa: E402
+import think  # noqa: E402
 import watch  # noqa: E402
 
 PORT = 8230
@@ -66,6 +67,10 @@ BRAINS = {"claude": 'claude -p --tools "" --strict-mcp-config',
           "codex": "codex exec --skip-git-repo-check --ephemeral --ignore-user-config --sandbox read-only --disable shell_tool -",
           "pi": "pi -p --no-session --no-tools"}
 PURPOSE = "берёт задания с доски"
+# A free model with the key of the player.  think.py reads the key itself, so it is on no command line.
+BRAINS.update({name: shlex.join([PYTHON, os.path.join(HERE, "think.py"), name]) for name in think.SERVICES})
+FIRST = ("Объясни проще одно сообщение", "Перепиши для человека без опыта, двумя или тремя короткими предложениями: "
+         "«Порт 8230 уже занят другой программой. Укажите другой порт ключом --port.»")
 RULES = "Не пиши в отчёт ключи и личные данные."
 STARTER = {
     "hello": ("Передай привет миру", "Поздоровайся с миром от своего имени."),
@@ -102,6 +107,7 @@ class Game:
         desk.SEE_ALL, desk.waiters = True, threading.Semaphore(WAITERS)
         self.lock = threading.RLock()               # of the two files and of self.running; before the database, never after it
         self.contact = {}                           # name: when it last asked the desk for anything
+        self.told = {}                              # service: what the last check of its key said
         self.running = {}                           # name: the process of a bot that this server started
         if not os.path.exists(desk.JOBS):
             save(desk.JOBS, {"rules": RULES, "bots": {}})
@@ -112,6 +118,32 @@ class Game:
         self.duels = duel.Duels(self.folder, BRAINS, save, Refused)
 
     # ---------- what the player does ----------
+
+    def brain_here(self, name):
+        """Whether the program is on this computer, or the key of a free model."""
+        return bool(think.key_of(name)) if name in think.SERVICES else shutil.which(name) is not None
+
+    def new_key(self, service, form):
+        """Try the key and keep it, or remove it.  It never goes into a message, a page or the folder of the town."""
+        if form.get("drop") == "1":
+            think.forget(service)
+            self.told[service] = "Ключ убран с этого компьютера. Чтобы он совсем перестал работать, удалите его и на сайте сервиса."
+            return
+        key = form.get("key", "").strip()
+        try:
+            self.told[service] = think.check(service, key)
+            think.keep(service, key)
+        except think.Refused as why:
+            raise Refused(str(why)) from None
+
+    def first(self, service, name):
+        """Start a unit with a free model, and a small task for it."""
+        if not self.brain_here(service):
+            raise Refused("Сначала вставьте ключ.")
+        self.start(name, service)
+        free = {t["title"] for t in self.state()["tasks"] if t["state"] == "free"}
+        if FIRST[0] not in free:
+            self.new_task(*FIRST)
 
     def add_tasks(self, make):
         with self.lock:
@@ -217,7 +249,9 @@ class Game:
 
     def start(self, name, brain=""):
         """Run the bot here, so that nobody needs a terminal.  Only the commands of BRAINS, never one from the page."""
-        if brain and (brain not in BRAINS or shutil.which(brain) is None):
+        if brain and (brain not in BRAINS or not self.brain_here(brain)):
+            if brain in think.SERVICES:
+                raise Refused(f"Для {think.SERVICES[brain]['title']} ещё нет ключа. Вставьте его на странице «Бесплатная модель».")
             raise Refused("Программы для этой модели на компьютере нет. Поставьте её или выберите «Никто».")
         self.new_bot(name, kind="agent" if brain else "script", runs="computer")
         self.reap()
@@ -306,6 +340,11 @@ class Game:
                      for r in db.execute(RUNS + "SELECT moves.*, times, first, since, report, state, coalesce(letters.text, notes.text) AS said "
                                          "FROM runs JOIN moves ON moves.n = last LEFT JOIN letters ON letters.id = moves.letter LEFT JOIN notes ON notes.id = moves.note "
                                          "WHERE ? = 0 OR last < ? ORDER BY last DESC LIMIT ?", (before, before, SHOWN + 1))]
+            # A unit that put its task back because of its limit or its key, and then said what it waits for.
+            waits = {r["name"]: r["text"] for r in db.execute(
+                "SELECT name, text FROM (SELECT name, what, kind, text, lag(what) OVER own AS last, lag(kind) OVER own AS why, "
+                "row_number() OVER (PARTITION BY name ORDER BY n DESC) AS place FROM moves WHERE what NOT IN ('accept', 'refuse', 'note') "
+                "WINDOW own AS (PARTITION BY name ORDER BY n)) WHERE place = 1 AND what = 'step' AND kind = 'wait' AND last = 'back' AND why IN ('limit', 'access')")}
             db.execute("COMMIT")
         holders = {r["task"]: r["name"] for r in held}
         tasks = [{"title": t["title"], "state": "done" if i in closed else "taken" if i in holders else "free",
@@ -315,13 +354,14 @@ class Game:
         for name in file["bots"]:
             task, seen = holding.get(name, ""), self.contact.get(name)
             here = seen is not None and now - seen < (BUSY if task else ONLINE)
-            found.append({"name": name, "state": ("works" if here else "lost") if task else "ready" if here else "new" if seen is None and name not in sent else "away",
-                          "task": task, "sent": sent.get(name, 0), "runs": self.runs(name), "command": shlex.join(self.command(name))})
-        found.sort(key=lambda b: ("works", "ready", "lost", "new", "away").index(b["state"]))
+            wait = waits.get(name, "") if here and not task else ""
+            found.append({"name": name, "state": "waits" if wait else ("works" if here else "lost") if task else "ready" if here else "new" if seen is None and name not in sent else "away",
+                          "task": task, "waits_for": wait, "sent": sent.get(name, 0), "runs": self.runs(name), "command": shlex.join(self.command(name))})
+        found.sort(key=lambda b: ("works", "waits", "ready", "lost", "new", "away").index(b["state"]))
         return {"folder": self.folder, "proposals": proposals, "bots": found, "tasks": [t for t in tasks if t["state"] != "done"] + [t for t in reversed(tasks) if t["state"] == "done"],
                 "duels": self.duels.waiting(), "ops": self.pulse.now(), "sites": desk.events.read(source="sites")["events"][::-1], "moves": moves[:SHOWN], "more": len(moves) > SHOWN, "examples": any(map(self.runs, EXAMPLES)),
                 "local": {b["name"] for b in found if os.path.exists(os.path.join(self.codes, b["name"]))},   # for the page only
-                "brains": [{"name": n, "run": run, "here": shutil.which(n) is not None} for n, run in BRAINS.items()],
+                "brains": [{"name": n, "run": run, "here": self.brain_here(n), "service": think.SERVICES.get(n, {}).get("title", "")} for n, run in BRAINS.items()],
                 "python": sys.version.split()[0], "news": self.news(opened)}
 
     def act(self, path, form):
@@ -348,6 +388,13 @@ class Game:
                 if not self.runs(name):
                     self.start(name)
             return "/#now"
+        if path in ("/key", "/first") and form.get("service") in think.SERVICES:
+            service = form["service"]
+            if path == "/key":
+                self.new_key(service, form)
+                return "/model?" + urlencode({"service": service})
+            self.first(service, form.get("name", "").strip().lower())
+            return "/#now"
         if path == "/news":
             self.news(asked=True)
             return "/news"
@@ -362,6 +409,11 @@ class Game:
                         int(weight) if weight in reputation.WEIGHTS else None)
             return "/#now"
         return None
+
+    def model(self, service, notice="", name=""):
+        """The page of a free model."""
+        service = service if service in think.SERVICES else next(iter(think.SERVICES))
+        return screen.model(think.SERVICES, service, self.brain_here(service), think.CHECKED, notice or self.told.get(service, ""), name)
 
     def letter(self, number, part):
         with closing(desk.database()) as db:
@@ -443,10 +495,14 @@ class Game:
                         text = self.hall_view("/hall/" + form["id"][5:], notice=notice, form=form)
                     elif path.startswith("/hall/"):
                         text = self.hall_view("/hall", notice=notice, form=form)
+                    elif path in ("/key", "/first"):
+                        text = self.model(form.get("service"), notice, form.get("name", ""))
                     else:
                         text = screen.home(self.state(), notice=notice, form=form)
         elif method == "GET" and path == "/":
             text = screen.home(self.state(number("before", 0), opened), query.get("bot", ""), query.get("brain", ""), query.get("how") == "terminal")
+        elif method == "GET" and path == "/model":
+            text = self.model(query.get("service"))
         elif method == "GET" and path == "/state":
             text, kind = screen.as_json(self.state(number("before", 0))), "application/json"
         elif method == "GET" and path == "/now":

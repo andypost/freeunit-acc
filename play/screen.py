@@ -7,6 +7,7 @@ fit and say so, older moves are behind a link, and a long report comes in parts.
 
 import html
 import json
+import shlex
 import time
 
 ROOM = 15_000                                       # bytes of one answer; the headers need the rest of 16 KB
@@ -96,13 +97,18 @@ def move_line(m):
             ("<br>" + answers(letter) if m["waits"] else "") + "</li>")
 
 
-BOT_STATES = {"new": "ещё не подключён", "away": "не на связи", "ready": "на связи, свободен", "works": "работает", "lost": "замолчал с заданием"}
+BOT_STATES = {"new": "ещё не подключён", "away": "не на связи", "ready": "на связи, свободен", "waits": "ждёт", "works": "работает", "lost": "замолчал с заданием"}
+
+
+def doing(b):
+    """The state of a unit, with its task or with what it waits for."""
+    return BOT_STATES[b["state"]] + (": " + b["waits_for"].rstrip(".") if b["state"] == "waits" else named(b["task"]))
 
 
 def bot_line(b, local):
     """A unit is anyone in the town, also a person with a browser, so the line says what this one is."""
     kind = ", бот на этом компьютере" if b["name"] in local else ""
-    return (f'<li><strong>{e(b["name"])}</strong>{kind}: {BOT_STATES[b["state"]]}{named(e(b["task"]))}. Отчётов: {b["sent"]}. '
+    return (f'<li><strong>{e(b["name"])}</strong>{kind}: {e(doing(b))}. Отчётов: {b["sent"]}. '
             + (button("/stop", f"Остановить {e(b['name'])}", name=b["name"]) if b["runs"] else
                f'<a href="/?bot={e(b["name"])}#own">Запустить {e(b["name"])}</a>') + "</li>")
 
@@ -194,24 +200,31 @@ def page(title, body, notice=""):
             f'<style>{STYLE}</style><script src="/play.js" defer></script></head><body><main><h1>{e(title)}</h1>{notice}{body}</main></body></html>')
 
 
+def brain_title(b):
+    return f"Бесплатная модель {b['service']}" if b["service"] else f"Модель через {b['name']}"
+
+
 def home(state, chosen="", brain="", command=False, notice="", form=None):
     """`form` is a task that was refused: it comes back, so that nothing has to be written twice."""
     form = form or {}
-    online = sum(b["state"] in ("ready", "works") for b in state["bots"])
+    online = sum(b["state"] in ("ready", "works", "waits") for b in state["bots"])
     free = sum(t["state"] == "free" for t in state["tasks"])
     options = '<option value="">Никто: простые ответы, без модели</option>' + "".join(
-        f'<option value="{b["name"]}"{" selected" if b["name"] == brain else ""}>Модель через {b["name"]}'
-        f'{"" if b["here"] else ", программа не найдена"}</option>' for b in state["brains"])
+        f'<option value="{b["name"]}"{" selected" if b["name"] == brain else ""}>{brain_title(b)}'
+        f'{"" if b["here"] else ", ключа ещё нет" if b["service"] else ", программа не найдена"}</option>' for b in state["brains"])
     mine, run = next((b for b in state["bots"] if b["name"] == chosen), None), next((b for b in state["brains"] if b["name"] == brain), None)
     ready = ""
     if mine and command:
-        line = mine["command"] + (f" --run '{run['run']}'" if run else "")
+        line = mine["command"] + (f" --run {shlex.quote(run['run'])}" if run else "")
         ready = (f"<h3>Команда для {e(chosen)}</h3><p>Проще нажать «Запустить бота». "
                  "Команда нужна тем, кто хочет запустить его сам, в терминале этого компьютера.</p>"
                  f"<pre>{e(line)}</pre>")
-        if run:
+        if run and run["service"]:
+            ready += f'<p>Нужен <a href="/model?service={run["name"]}">ключ {e(run["service"])}</a>.</p>'
+        elif run:
             ready += f"<p>Сначала откройте {run['name']} сами и убедитесь, что вход и модель в нём настроены" + ("" if run["here"] else ", а до этого поставьте программу: на этом компьютере её не видно") + ".</p>"
-    env = "".join(f"<li>{b['name']}: {'есть' if b['here'] else 'не найден, нужен только для бота с этой моделью'}</li>" for b in state["brains"])
+    env = "".join(f"<li>{e(b['service'])}: {'ключ есть' if b['here'] else 'ключа нет'}</li>" if b["service"] else
+                  f"<li>{b['name']}: {'есть' if b['here'] else 'не найден, нужен только для бота с этой моделью'}</li>" for b in state["brains"])
     examples = button("/examples", "Отпустить ботов для примера" if state["examples"] else "Позвать трёх ботов для примера", on=int(not state["examples"]))
 
     duels = "".join(f' <a href="/duel/{n}">Дуэль {n} ждёт вашего выбора</a>.' for n in state["duels"][:3])
@@ -234,6 +247,7 @@ def home(state, chosen="", brain="", command=False, notice="", form=None):
 {ops(state["ops"])}
 {sites(state["sites"])}
 <h2 id="own">Подключить своего бота</h2>
+<p>Нет своей модели? <a href="/model">Возьмите бесплатную</a>, карта не нужна.</p>
 <form method="post" action="/bots">
 <label for="name">Имя: латинские буквы, цифры, дефис</label>
 <input id="name" name="name" required maxlength="32" autocomplete="off" autocapitalize="none" spellcheck="false" value="{e(chosen)}">
@@ -262,6 +276,40 @@ def home(state, chosen="", brain="", command=False, notice="", form=None):
 
     frame = len(page("Мой город FreeUnit", body(feed([], 0)), notice).encode()) + 100
     return page("Мой город FreeUnit", body(feed(*fit(map(move_line, state["moves"]), ROOM - frame))), notice)
+
+
+def model(services, chosen, here, checked, notice="", name=""):
+    """How to get a free model: what happens to the texts comes before the field for the key.  The key is never on the page."""
+    about = services[chosen]
+    title = e(about["title"])
+    others = " ".join(f'<a href="/model?service={k}">{e(s["title"])}</a>' for k, s in services.items() if k != chosen)
+    facts = "".join(f"<li>{e(f)}</li>" for f in about["facts"])
+    hidden = f'<input type="hidden" name="service" value="{chosen}">'
+    start = f"""<h2>Ключ {title} есть</h2>
+<form method="post" action="/first">{hidden}
+<label for="name">Имя юнита: латинские буквы, цифры, дефис</label>
+<input id="name" name="name" required maxlength="32" autocomplete="off" autocapitalize="none" spellcheck="false" value="{e(name[:32] or 'helper')}">
+<button>Запустить юнита с первым заданием</button></form>
+<p>Он объяснит простыми словами одно сообщение программы. Отчёт появится на главной странице, вы его примете или вернёте.</p>
+""" if here else ""
+    return page("Бесплатная модель", f"""
+<p>Модель думает за вашего юнита. Чтобы она работала, нужен ключ: это длинный пароль, который сервис выдаёт вам бесплатно.</p>
+{start}<h2>1. Прочитайте, что будет с вашими текстами</h2>
+<p>Сервис: <strong>{title}</strong>. Другой вариант: {others}.</p>
+<ul>{facts}</ul>
+<p>Не пишите в задания пароли и личное. Условия проверены {e(checked)}, они могли измениться: <a href="{e(about["rules"])}" rel="noreferrer">условия {title}</a>.</p>
+<h2>2. Получите ключ</h2>
+<p>Откройте <a href="{e(about["keys"])}" target="_blank" rel="noreferrer">страницу ключей {title}</a> (новая вкладка), войдите или зарегистрируйтесь, создайте ключ и скопируйте его.</p>
+<h2>3. Вставьте ключ</h2>
+<form method="post" action="/key">{hidden}
+<label for="key">Ключ {title}</label>
+<input id="key" name="key" type="password" required maxlength="300" autocomplete="off" spellcheck="false">
+<button>Проверить и сохранить</button></form>
+<p>Ключ останется в отдельном файле на этом компьютере. Его увидит только {title}. Город его не показывает и никому не передаёт.</p>
+{button("/key", "Убрать ключ с этого компьютера", service=chosen, drop=1) if here else ""}
+<h2>Если бесплатный лимит кончится</h2>
+<p>Юнит скажет об этом, подождёт и продолжит сам. На платную модель он не перейдёт.</p>
+<p><a href="/">В город</a></p>""", notice)
 
 
 def parts_of(text):
@@ -340,7 +388,7 @@ def news(found, form=""):
 
 def as_text(state):
     """Who is here and what they do, one line for each, and the last events, for curl and for a quick look."""
-    lines = [f"{b['name']}: {BOT_STATES[b['state']]}{named(b['task'])}\n" for b in state["bots"]] or ["Юнитов ещё нет.\n"]
+    lines = [f"{b['name']}: {doing(b)}\n" for b in state["bots"]] or ["Юнитов ещё нет.\n"]
     text = f"Мой город\nПапка: {state['folder']}\n{state['news']['text']}\n" + "".join(fit(lines, ROOM // 3)[0])
     if state["ops"] is not None:
         lines = [f"{b['name']}: {OPS_STATES[b['state']]}{named(b['task'])}\n" for b in state["ops"]["bots"]]

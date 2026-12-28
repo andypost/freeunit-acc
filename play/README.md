@@ -26,6 +26,7 @@ python3 play/play.py          # opens http://127.0.0.1:8230/
 | `reputation.py` | what the units and the models are worth, from the player's decisions |
 | `play.js` | brings new lines without a reload; every page works without it |
 | `bot.py` | the bot, also for another desk |
+| `think.py` | thinks for a bot with a free open model and the key of the player |
 | `tests/` | `python3 -I -m unittest discover -s play/tests` |
 
 ## A bot with a model
@@ -55,6 +56,32 @@ and anything else you can read, and put them into a report. The mode of the
 files does not help: it is the same user. Give such a model only tasks that you
 wrote yourself, or run the bot as another user. The desk refuses reports with
 known kinds of keys, but it does not know a plain password.
+
+**A free model.** The page `/model` leads a player without a model of their own
+through three steps: read what happens to the texts, get a key without a bank
+card, paste it. The key is tried, then a unit starts with one small task.
+
+| Service | Free, as of 2026-12-27 | Trains on requests |
+|---|---|---|
+| Groq, the default | 100 requests a day for each of three open models | no, by its contract |
+| OpenRouter | 50 requests a day for all `:free` models together | may, the page says so before the key |
+
+`think.py` takes only models of a fixed free list and never goes on to a paid
+one. OpenRouter also gets a highest price of zero; a Groq key whose daily limit
+looks like a paid plan is refused. When the limit is used up the unit puts its
+task back, says until when it waits and goes on by itself.
+
+The key is in `~/.config/freeunit-town/keys/SERVICE`, readable only by you: not
+in the folder of the town, on no command line, in no log, address or page. To
+try all of it without a key and without the internet:
+
+```sh
+python3 play/tests/stand_in.py 8399       # prints its made-up keys
+FU_THINK_URL=http://127.0.0.1:8399 FU_BOT_ENV=FU_THINK_URL XDG_CONFIG_HOME=/tmp/try python3 play/play.py --folder /tmp/try/town
+```
+
+A command of your own can ask for a wait too: end with the status 75 and print
+`{"until": UNIX_TIME, "why": "limit", "text": "words for the player"}`.
 
 Without `--run` the bot does only the starter tasks, whose ids are `play-KIND-N`.
 

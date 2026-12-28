@@ -40,12 +40,14 @@ LOCAL = ("127.0.0.1", "localhost", "::1")
 STARTER = re.compile(r"play-([a-z]+)-[0-9]+")        # ids of the tasks that play.py makes
 TITLE_MAX, REPORT_MAX = 200, 7900                   # as in desk.py, less the line of signed()
 parent = 0                                          # the process of the game that started this bot, 0: a person did
+LATER = 75                                          # a command that cannot work now ends with it, see think.py
+NEAR = 10                                           # seconds between the looks at the desk while the bot waits
 SIGN_OF_LIFE = 300                                  # seconds between steps while a command works: the desk takes a silent task back
 # What a program needs to run at all.  Everything else, tokens above all, stays with the player.
 KEPT = re.compile(r"PATH|HOME|USER|LOGNAME|SHELL|TERM|TZ|LANG|LANGUAGE|LC_[A-Z]+|TMPDIR|XDG_[A-Z_]+|SSL_CERT_(FILE|DIR)|NODE_EXTRA_CA_CERTS|"
                   r"(HTTPS?|ALL|NO)_PROXY|(https?|all|no)_proxy")
 # What makes a program say which model answered and what it cost.  Codex does not say it.
-TELLS = {"claude": ("--output-format", "json"), "pi": ("--mode", "json")}
+TELLS = {"claude": ("--output-format", "json"), "pi": ("--mode", "json"), "think.py": ("--json",)}
 SIGN_IN = {"claude": ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CONFIG_DIR"),
            "codex": ("OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_HOME"), "pi": ("PI_CODING_AGENT_DIR",)}
 PI_KEYS = {"google": "GEMINI_API_KEY", "huggingface": "HF_TOKEN", "github-copilot": "COPILOT_GITHUB_TOKEN"}
@@ -69,6 +71,14 @@ class Refused(Exception):
     def __init__(self, why, cost=None):
         super().__init__(why)
         self.cost = cost
+
+
+class Later(Exception):
+    """The command cannot work before a time.  The text is for the player."""
+
+    def __init__(self, until, why, text, file):
+        super().__init__(text)
+        self.until, self.why, self.file = until, why, file
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -169,9 +179,15 @@ def title_of(report):
     return line.replace('{"', "{ \"")[:TITLE_MAX] or "Готово"
 
 
+def program_of(command):
+    """The name of the program; for our own think.py, which Python runs, its name."""
+    second = os.path.basename(command[1]) if command[1:] else ""
+    return second if second == "think.py" else os.path.basename(command[0])
+
+
 def telling(command):
     """The command, asked to tell its model and price too, unless its owner chose a form of the answer."""
-    flag, *value = TELLS.get(os.path.basename(command[0]), ("",))
+    flag, *value = TELLS.get(program_of(command), ("",))
     return command if not flag or flag in command else [*command, flag, *value]
 
 
@@ -197,6 +213,9 @@ def told(program, out):
                 raise Refused(f"программа {program} не ответила: {plain(str(found['result']))[:100]}", found.get("total_cost_usd"))
             used = found.get("modelUsage") or {}    # a small helper model can be there too
             return found["result"], max(used, key=lambda m: used[m].get("outputTokens", 0), default=""), found.get("total_cost_usd"), ""
+        if program == "think.py":
+            found = json.loads(out)
+            return found["report"], found["model"], 0, ""
         if program == "pi":
             said = [m for line in lines if '"message_end"' in line[:40] and (m := json.loads(line)["message"])["role"] == "assistant"]
             if not said:
@@ -217,7 +236,7 @@ def ask(command, text, minutes, more=(), wait=lambda: None):
     wait() is called every few seconds; what it raises ends the command."""
     start = time.monotonic()
     end = start + minutes * 60
-    program, asked = os.path.basename(command[0]), telling(command)
+    program, asked = program_of(command), telling(command)
     if "--no-tools" in command:                     # else a model may wish for a command to run, and end without a word
         text += "\nИнструментов и команд у тебя нет. Ответь сразу текстом; чего не можешь узнать, о том так и скажи.\n"
     with tempfile.TemporaryDirectory() as folder, tempfile.TemporaryFile() as given, tempfile.TemporaryFile() as out:
@@ -242,6 +261,8 @@ def ask(command, text, minutes, more=(), wait=lambda: None):
                 run.wait()
         out.seek(0)
         printed = out.read().decode(errors="replace")
+    if status == LATER:
+        raise later(printed)
     work = round(time.monotonic() - start)
     report, model, cost, effort = told(program, printed) if asked != command and printed.strip() else (printed, "", None, "")
     report = plain(report)
@@ -277,6 +298,33 @@ def signs(desk, job=""):
     return wait
 
 
+def later(said):
+    """What a command says that ends with LATER: {"until": time, "why": "limit" or "access", "text": "...", "file": path}."""
+    try:
+        found = json.loads(said)
+        return Later(float(found["until"]), "access" if found.get("why") == "access" else "limit", str(found["text"]), str(found.get("file") or ""))
+    except (ValueError, KeyError, TypeError):
+        return Refused("программа просит подождать, но не говорит, сколько")
+
+
+def changed(path):
+    try:
+        return os.stat(path).st_mtime_ns
+    except OSError:
+        return None
+
+
+def rest(desk, why):
+    """Wait as the command said, and stay in touch with the desk.  A new key in the file ends the wait."""
+    before = changed(why.file)
+    while time.time() < why.until and changed(why.file) == before and not alone():
+        try:
+            desk.tasks()
+        except (OSError, ValueError):
+            pass                                    # the desk is away for a while: the wait goes on
+        time.sleep(max(0, min(NEAR, why.until - time.time())))
+
+
 def work(desk, task, command, pause, minutes, more=(), name=""):
     """One task from taking it to the report.  Whatever goes wrong, the task goes back to the pool."""
     job = task["job"]
@@ -301,7 +349,9 @@ def work(desk, task, command, pause, minutes, more=(), name=""):
         except (Refused, OSError, SystemExit):
             pass
         try:
-            desk.post("take", job=job, back="1", why="other")
+            desk.post("take", job=job, back="1", why=why.why if isinstance(why, Later) else "other")
+            if isinstance(why, Later):              # after the task went back: the page shows this as the state of the bot
+                desk.post("step", kind="wait", text=str(why)[:160])
         except (Refused, OSError, SystemExit):
             pass                                    # the desk takes it back itself when the term ends
         raise
@@ -369,9 +419,16 @@ def live(desk, command, pause, minutes, once, more=(), name=""):
                 if hall is None:
                     answered = None
                 elif hall["asked"] and hall["asked"]["n"] != answered:
-                    answered = hall["asked"]["n"]           # once, also when it goes wrong
+                    before, answered = answered, hall["asked"]["n"]     # once, also when it goes wrong
                     try:
                         in_hall(desk, command, hall, minutes, more)
+                    except Later as why:            # after the wait it answers
+                        answered = before
+                        print(f"{desk.name}: ратуша: жду. {why}", file=sys.stderr, flush=True)
+                        with contextlib.suppress(Refused):
+                            desk.post("step", kind="wait", text=str(why)[:160])
+                        rest(desk, why)
+                        continue
                     except Refused as why:
                         print(f"{desk.name}: ратуша: {why}", file=sys.stderr, flush=True)
                         with contextlib.suppress(Refused):
@@ -380,9 +437,15 @@ def live(desk, command, pause, minutes, once, more=(), name=""):
                      and (command or (m := STARTER.fullmatch(t["job"])) and m[1] in ANSWERS)]
             if tasks:
                 # A task that this resident still holds from an earlier run comes first.
-                task = next((t for t in tasks if "until" in t), None) or random.choice(tasks)
+                # A model has few free requests, so the starter tasks come last for it.
+                task = next((t for t in tasks if "until" in t), None) or random.choice(
+                    [t for t in tasks if command and not STARTER.fullmatch(t["job"])] or tasks)
                 try:
                     work(desk, task, command, pause, minutes, more, name)
+                except Later as why:
+                    print(f"{desk.name}: жду. {why}", file=sys.stderr, flush=True)
+                    rest(desk, why)
+                    continue
                 except Refused as why:
                     print(f"{desk.name}: «{task['title']}» не вышло: {why}", file=sys.stderr, flush=True)
                     if "holds this task" not in str(why) and "is in already" not in str(why):
