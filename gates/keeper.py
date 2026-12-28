@@ -10,7 +10,6 @@ not answer at once is left out, and the route says so.
 
 import argparse
 import contextlib
-import functools
 import importlib
 import json
 import os
@@ -33,6 +32,7 @@ import unit  # noqa: E402
 
 FOLDER = os.environ.get("FU_GATE_DIR") or os.path.expanduser("~/.local/share/fu-gate")
 LOOK, LOOK_BARE = 60, 900                               # seconds between two looks at GitHub, with a login and without
+MUTE = 300                                              # seconds without questions after a key that is no good
 PAUSE, TRIES = 60, 3                                    # after "busy"; so many times, then the item goes on without a unit
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS items (id TEXT PRIMARY KEY, version TEXT, made TEXT, title TEXT, words TEXT, open INTEGER, body TEXT, tries INTEGER DEFAULT 0, after INTEGER DEFAULT 0);
@@ -59,14 +59,15 @@ def read_json(path, otherwise):
 class Gate:
     connect = staticmethod(connect)
 
-    def __init__(self, name, folder=FOLDER, plan=None, settings=None, fetch=None, ask=unit.ask, known="", trust="", town="", desk=None):
+    def __init__(self, name, folder=FOLDER, plan=None, settings=None, fetch=None, ask=unit.ask, known="", trust="", town="", desk=None, service="openrouter"):
         self.name, self.folder, self.rules = name, folder, importlib.import_module("sources." + name)
         self.plan = plan or read_json(os.path.join(HERE, "..", "yard", "plan.json"), None)
         whole = settings or read_json(os.path.join(HERE, "gate.json"), None)
-        self.settings = {**{k: v for k, v in whole.items() if k != "gates"}, **whole["gates"][name]}
+        self.settings = {**{k: v for k, v in whole.items() if k not in ("gates", "services")}, **whole.get("services", {}).get(service, {}), **whole["gates"][name]}
         self.neighbours = [n for n in whole["gates"] if n != name]
         self.ask, self.known, self.trust_file, self.town = ask, known, trust, town
         self.desk = desk                                # of the town, for the limit of the day; None: only the own purse
+        self.mute, self.told = (0, ""), True            # until when no unit is asked, and why; whether the page may still show an old reason
         os.makedirs(os.path.join(folder, name), mode=0o700, exist_ok=True)
         self.db = connect(self.file(name))
         self.db.executescript("PRAGMA journal_mode = WAL;" + SCHEMA)
@@ -167,14 +168,18 @@ class Gate:
             print(f"gate {self.name}: {item['id']}: {why}", file=sys.stderr, flush=True)
             self.db.execute("UPDATE items SET tries = tries + 1, after = ? WHERE id = ?", (now + PAUSE * (row["tries"] + 1), item["id"]))
             return True
-        except money.Wait as why:                                                   # the limit of the town, which the owner may raise at any time
-            self.db.execute("UPDATE items SET after = ? WHERE id = ?", (max(now + PAUSE, min(why.until or 0, now + 900)), item["id"]))
+        except (money.Wait, unit.NoKey) as why:                                     # only the owner can help, and may do so at any time
+            self.db.execute("UPDATE items SET after = ? WHERE id = ?", (max(now + PAUSE, min(getattr(why, "until", None) or 0, now + 900)), item["id"]))
             self.say(money=now, why=why)
+            self.told = True
             return True
         except Empty:                                                               # the purse; tomorrow it is full again
             self.db.execute("UPDATE items SET after = ? WHERE id = ?", (now - now % 86400 + 86400, item["id"]))
             self.say(purse=time.strftime("%Y-%m-%d", time.gmtime()))
             return True
+        if desk.said and self.told:                                                 # a unit answered, so the old reason is gone
+            self.say(money=0, why="")
+            self.told = False
         self.db.execute("INSERT OR IGNORE INTO routes (id, version, at, body) VALUES (?, ?, ?, ?)", (item["id"], row["version"], now, json.dumps(found, ensure_ascii=False)))
         return True
 
@@ -243,7 +248,18 @@ class Desk:
         return None
 
     def question(self, model, asks):
-        words = (model, self.item, asks, self.older, self.gate.plan["reviews"], self.settings["dearest"])
+        """One question to one unit.  Without a good key nobody is asked for some minutes, and no place is taken."""
+        gate = self.gate
+        if time.time() < gate.mute[0]:
+            raise unit.NoKey(gate.mute[1])
+        try:
+            return self.paid(model, asks)
+        except unit.NoKey as why:
+            gate.mute = (time.time() + MUTE, str(why))
+            raise
+
+    def paid(self, model, asks):
+        words = (model, self.item, asks, self.older, self.gate.plan["reviews"], self.settings["prices"])
         if self.gate.desk is None:
             return self.gate.ask(*words)
         with money.Place(self.gate.desk, model) as place:
@@ -262,7 +278,8 @@ class Desk:
 
 def main():
     with open(os.path.join(HERE, "gate.json"), encoding="utf-8") as f:
-        names = list(json.load(f)["gates"])
+        whole = json.load(f)
+    names, services = list(whole["gates"]), whole["services"]
     p = argparse.ArgumentParser(description="The keeper of one gate of the town.")
     p.add_argument("name", choices=names)
     p.add_argument("--folder", default=FOLDER)
@@ -270,13 +287,17 @@ def main():
     p.add_argument("--trust", default="", help="fu-trust/1: how many works of a source were accepted")
     p.add_argument("--town", default="", help="the folder of the town on this computer, for its letters and tasks")
     p.add_argument("--desk", default="", metavar="URL", help="the address of this town; its limit of the day then holds for the units of the gate")
-    p.add_argument("--key-file", default="", help="where the key of OpenRouter is, when it is not in the environment; the auth.json of pi will do")
+    p.add_argument("--key-file", default="", help="where the key is, when it is not in the environment; the auth.json of pi will do")
+    p.add_argument("--service", default="", choices=["", *services], help="who answers for the units; else the first one that has a key")
     args = p.parse_args()
-    secret, desk = money.key(args.key_file), None
+    service, desk = money.service_of(args.key_file, services, args.service), None
     if args.desk and (desk := money.desk_of(args.town, args.desk, args.name)) is None:
         sys.exit(f"gate {args.name}: no code for the desk; run page.py --join")
+
+    def ask(*words):                                    # the key is read each time, so a new one works at once
+        return unit.ask(*words, key=money.key(args.key_file, service), service=service)
     try:
-        Gate(args.name, args.folder, ask=functools.partial(unit.ask, key=secret), known=args.known, trust=args.trust, town=args.town, desk=desk).work()
+        Gate(args.name, args.folder, ask=ask, service=service, known=args.known, trust=args.trust, town=args.town, desk=desk).work()
     except KeyboardInterrupt:
         pass
 

@@ -1,8 +1,11 @@
 {
   "machines": {"github:dependabot[bot]": ["rust", "install"]},
   "gates": {
-    "github": {"units": ["deepseek/deepseek-v4.1-flash-1214", "qwen/qwen4-35b-a3b", "openai/gpt-oss-20b"], "asks_a_day": 80, "dollars_a_day": 0.05, "queue": 200},
-    "letters": {"units": ["deepseek/deepseek-v4.1-flash-1214", "qwen/qwen4-35b-a3b", "openai/gpt-oss-20b"], "asks_a_day": 40, "dollars_a_day": 0.02, "queue": 200}
+    "github": {"asks_a_day": 80, "dollars_a_day": 0.05, "queue": 200},
+    "letters": {"asks_a_day": 40, "dollars_a_day": 0.02, "queue": 200}
   },
-  "dearest": [0.15, 0.6]
+  "services": {
+    "openrouter": {"units": ["deepseek/deepseek-v4.1-flash-1214", "qwen/qwen4-35b-a3b", "openai/gpt-oss-20b"], "prices": [0.15, 0.6]},
+    "deepseek": {"units": ["deepseek-flash", "deepseek-v4-pro"], "prices": {"deepseek-flash": [0.003, 0.15, 0.6], "deepseek-v4-pro": [0.022, 0.66, 1.98]}}
+  }
 }

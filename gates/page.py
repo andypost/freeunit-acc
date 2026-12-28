@@ -24,7 +24,6 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[1:1] = [HERE, os.path.join(HERE, "..", "yard"), os.path.join(HERE, "..", "play")]
 import keeper  # noqa: E402
 import money  # noqa: E402
-import unit  # noqa: E402
 from screen import ROOM, STYLE, e, fit  # noqa: E402
 from yard import Quiet, Server, ago  # noqa: E402
 
@@ -39,11 +38,13 @@ WHY = {"machine": "обновление от программы", "repeat": "п�
        "question": "автор ждёт ответа", "decision": "сначала нужно выбрать решение", "work": "понятная задача", "review": "нужно ревью кода", "key": "похоже, в тексте есть ключ",
        "report": "отчёт ждёт приёма", "claim": "юнит просит задание"}
 
-MONEY = {"no money for today": "Дневной предел города исчерпан, вопросы к юнитам ждут до завтра или пока хозяин не поднимет предел", "another program has the place": "Место под этим именем занято другой программой"}
+MONEY = {"no money for today": "Дневной предел города исчерпан, вопросы к юнитам ждут до завтра или пока хозяин не поднимет предел", "no key": "Нет ключа к моделям, вопросы к юнитам ждут", "key refused": "Служба моделей не приняла ключ, вопросы к юнитам ждут",
+         "no balance": "На счёте службы моделей кончились деньги, вопросы к юнитам ждут", "another program has the place": "Место под этим именем занято другой программой"}
 
 
 class Page:
-    def __init__(self, folder, settings, plan):
+    def __init__(self, folder, settings, plan, service="openrouter"):
+        self.service = settings.get("services", {}).get(service, {})
         self.folder, self.settings, self.titles = folder, settings, {p["id"]: p["title"] for p in plan["reviews"]}
 
     def read(self, name):
@@ -70,7 +71,7 @@ class Page:
     # ---------- pages ----------
 
     def guard(self, name):
-        models = [m.partition("/")[2] for m in self.settings["gates"][name]["units"]]
+        models = [m.rpartition("/")[2] for m in self.settings["gates"][name].get("units") or self.service["units"]]
         return GUARDS.get(name, "юниты") + " на моделях " + " и ".join(models[:2]) + (", запасной " + ", ".join(models[2:]) if models[2:] else "")
 
     def state_line(self, c):
@@ -189,6 +190,7 @@ def main():
     p.add_argument("--none", action="store_true", help="only the page, the gates run elsewhere")
     for name in FILES:
         p.add_argument("--" + name, default="", help="for the keepers, see keeper.py")
+    p.add_argument("--service", default="", help="who answers for the units, openrouter or deepseek; else the first one that has a key")
     p.add_argument("--desk", default="", metavar="URL", help="the address of the town, for its limit of the day")
     p.add_argument("--join", action="store_true", help="with --town and --desk: get a name and a code in the town for each gate, and end")
     p.add_argument("--close", metavar="NAME", help="close a gate: its queue grows, nobody decides")
@@ -208,10 +210,14 @@ def main():
         return
     if args.join:
         return money.join(args.town, args.desk, [*settings["gates"], "suite"])
-    if not money.key(args.key_file) and "openrouter" in unit.URL:
-        print("Нет ключа OpenRouter: юниты не ответят, чужие заявки пойдут к вам неразобранными.", file=sys.stderr)
-    words = ["--folder", args.folder, *(w for n in FILES if (v := getattr(args, n.replace("-", "_"))) for w in ("--" + n, os.path.abspath(v))), *(["--desk", args.desk] if args.desk else [])]
-    with make_server("127.0.0.1", args.port, Page(args.folder, settings, plan), Watched, Quiet) as server:
+    if args.service not in ("", *settings["services"]):
+        sys.exit("Службы моделей: " + ", ".join(settings["services"]))
+    service = money.service_of(args.key_file, settings["services"], args.service)
+    print(f"Модели: {service}")
+    if not money.key(args.key_file, service):
+        print("Ключа к ней нет: заявки, которым нужен юнит, будут ждать.", file=sys.stderr)
+    words = ["--folder", args.folder, "--service", service, *(w for n in FILES if (v := getattr(args, n.replace("-", "_"))) for w in ("--" + n, os.path.abspath(v))), *(["--desk", args.desk] if args.desk else [])]
+    with make_server("127.0.0.1", args.port, Page(args.folder, settings, plan, service), Watched, Quiet) as server:
         server.starter = None if args.none else Starter(args.only or list(settings["gates"]), words)
         print(f"Ворота: http://127.0.0.1:{args.port}/", flush=True)
         signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))       # else the keepers would stay behind

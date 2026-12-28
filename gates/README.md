@@ -1,7 +1,7 @@
 # The gates of the town: where new work goes
 
 ```sh
-export OPENROUTER_API_KEY=...            # of your own, or --key-file FILE; without it foreign items go to you unsorted
+export OPENROUTER_API_KEY=...            # of your own, or DEEPSEEK_API_KEY, or --key-file FILE; without one the items that need a unit wait
 python3 gates/page.py                    # http://127.0.0.1:8242/, starts the keeper of every gate
 python3 gates/page.py --town ~/.local/share/fu-play     # with the letters and tasks of your town
 python3 gates/keeper.py github           # one gate alone, without the page
@@ -43,7 +43,8 @@ What gates have in common, and what happens when it fails:
 | the limit of money: the sum of the purses in `gate.json` | nobody has to be asked |
 | the limit of the day of the town (`--town`, `--desk`, [spend.md](../docs/spend.md)) | no model is asked: items that need a unit wait, all else goes on |
 | past decisions (`--known`), accepted works (`--trust`) | no repeats of decisions; everybody unknown has the trust 0 |
-| the login of GitHub and the account of OpenRouter | their limits are of the account, so here a flood at one gate can slow the other. A busy unit is replaced by the next in the list; after three tries an item goes on without a unit |
+| the key of the models | none, or refused (401, 403), or no money left (402): items that need a unit wait, no try is counted, the page says why, all else goes on |
+| the login of GitHub and the account at the service of the models | their limits are of the account, so here a flood at one gate can slow the other. A busy unit is replaced by the next in the list; after three tries an item goes on without a unit |
 
 ## Trust
 
@@ -113,17 +114,31 @@ With `--desk` every question takes a place in the limit of the day that all unit
 town share. A gate has its own name there, so the gates do not wait for each other's place.
 The database of the town and its files are only read. Personal letters (`post.db`) are never read.
 
+## Who answers for the units
+
+`gate.json` names the services with their units and prices: `openrouter` and `deepseek`, the API of
+DeepSeek itself (`deepseek-flash`, `deepseek-v4-pro`). The first one that has a key is taken;
+`--service deepseek` chooses when there are both. The key is read from the file at each question,
+never shown and never written.
+
+DeepSeek names no price, so it is counted by the tokens with the prices of its documentation on
+2026-12-26, twice as much at its peak hours (Monday to Friday, 01:00 to 04:00 and 06:00 to 10:00 UTC).
+Change the numbers in `gate.json` when they change. Thinking is off: with it the same 56 items
+cost four times as much. There is no spare unit, so when one of the two is busy the item waits.
+Both units are of one company and may err together more often than two of different ones.
+OpenRouter is asked for places that do not keep the texts; DeepSeek has no such switch here.
+
 ## The test suite
 
 ```sh
 python3 gates/suite.py               # fast: no model, no network, no money
 python3 gates/suite.py --all         # with the tests of every part of the town, some minutes
-python3 gates/suite.py --live --town DIR --desk URL --key-file FILE     # real models, about 1 cent
+python3 gates/suite.py --live --town DIR --desk URL --key-file FILE     # real models, 1 to 7 cents
 ```
 
 `tests/cases.json` has 56 invented items with the routes that are right for them. The fast run
 plays the kept answers of the units (`tests/answers.json`) through the rules of today; the live run
-asks the models again and names the price. After a new case or a new question: `--live --record` once.
+asks the models again and names the price. The answers are kept for each service, `made` tells when and how. After a new case or a new question: `--live --record` once.
 A failure is a good item put aside, spam or orders let through, or a failed test; in the live run
 any other difference is only shown, because models vary.
 

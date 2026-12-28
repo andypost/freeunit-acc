@@ -19,21 +19,28 @@ class Wait(Exception):
         self.until = until
 
 
-def key(path=""):
-    """The key of OpenRouter: the environment, a file with the key alone, or the auth.json of pi."""
-    if found := os.environ.get("OPENROUTER_API_KEY"):
+def key(path="", service="openrouter"):
+    """The key of the service: the environment, a file with the key alone, or the auth.json of pi."""
+    if found := os.environ.get(service.upper() + "_API_KEY"):
         return found
     try:
         with open(path, encoding="utf-8") as f:
             text = f.read().strip()
     except OSError:
         return ""
-    if not text.startswith("{"):
-        return text
+    if not text.startswith("{"):                        # one key alone; those of OpenRouter tell what they are
+        return text if text.startswith("sk-or-") == (service == "openrouter") else ""
     try:
-        return str(json.loads(text)["openrouter"]["key"])
+        found = json.loads(text)[service]["key"]
     except (ValueError, KeyError, TypeError):
         return ""
+    # pi may also keep "!command" or the name of a variable there; no command is run here
+    return "" if not isinstance(found, str) or found.startswith("!") else os.environ.get(found.strip("${}"), "" if found.startswith("$") else found)
+
+
+def service_of(path, services, wanted=""):
+    """What the owner chose, else the first of gate.json that has a key."""
+    return wanted or next((s for s in services if key(path, s)), list(services)[0])
 
 
 def unit_of(name):

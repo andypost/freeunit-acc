@@ -3,7 +3,9 @@
   python3 -I -m unittest discover -s gates/tests
 """
 
+import http.server
 import json
+import threading
 import os
 import signal
 import sqlite3
@@ -24,7 +26,7 @@ import unit  # noqa: E402
 
 PLAN = {"repos": ["o/a"], "bots": [], "reviews_max": 3, "reviews": [{"id": "security", "title": "безопасность", "paths": ["desk/*"]}, {"id": "python", "title": "Python", "paths": ["*.py"]}]}
 LIMITS = {"units": ["m/one", "m/two", "m/three"], "asks_a_day": 50, "dollars_a_day": 1, "queue": 5}
-SETTINGS = {"machines": {"github:dependabot[bot]": ["python"]}, "dearest": [1, 1], "gates": {"github": LIMITS, "letters": LIMITS}}
+SETTINGS = {"machines": {"github:dependabot[bot]": ["python"]}, "prices": [1, 1], "gates": {"github": LIMITS, "letters": LIMITS}}
 GOOD = {"spam": "no", "idea": "clear", "kind": "work", "same": "none", "who": "python"}
 
 
@@ -55,7 +57,7 @@ class Units:
     def __init__(self, **answers):
         self.answers, self.asked = answers, []
 
-    def __call__(self, model, item, asks, older, places, dearest):
+    def __call__(self, model, item, asks, older, places, prices):
         self.asked.append((model, item["id"], tuple(asks)))
         said = self.answers.get(model[2:], GOOD)
         if isinstance(said, Exception):
@@ -225,11 +227,93 @@ class Money(Base):
         path = os.path.join(self.folder, "auth.json")
         with mock.patch.dict(os.environ):
             os.environ.pop("OPENROUTER_API_KEY", None)
+            os.environ.pop("DEEPSEEK_API_KEY", None)
             self.assertEqual(money.key(path), "")
-            for text, key in (('{"openrouter": {"type": "api_key", "key": "k1"}}', "k1"), ("k2\n", "k2"), ('{"other": {}}', "")):
+            for text, key in (('{"openrouter": {"type": "api_key", "key": "k1"}}', "k1"), ("sk-or-2\n", "sk-or-2"), ("sk-2", ""), ('{"openrouter": {"key": "!pass show it"}}', ""), ('{"other": {}}', "")):
                 with open(path, "w", encoding="utf-8") as f:
                     f.write(text)
                 self.assertEqual(money.key(path), key)
+            services = {"openrouter": {}, "deepseek": {}}
+            for text, wanted, service in (('{"deepseek": {"key": "d"}}', "", "deepseek"), ('{"deepseek": {"key": "d"}, "openrouter": {"key": "o"}}', "", "openrouter"),
+                                          ('{"deepseek": {"key": "d"}, "openrouter": {"key": "o"}}', "deepseek", "deepseek"), ("{}", "", "openrouter")):
+                with open(path, "w", encoding="utf-8") as f:
+                    f.write(text)
+                self.assertEqual(money.service_of(path, services, wanted), service)
+
+    def test_without_a_good_key_an_item_waits_and_the_page_says_it(self):
+        for n, (why, words) in enumerate((("no key", "Нет ключа"), ("key refused", "не приняла ключ"), ("no balance", "кончились деньги")), 1):
+            units, desk = Units(one=unit.NoKey(why)), Desk()
+            gate = self.gate(GitHub(issue(1), issue(2, title="Another thing"), issue(50, rights="OWNER", title="ours", pull_request={}), pulls=[pull(50)]), units, desk=desk)
+            gate.db.execute("DELETE FROM routes")
+            gate.db.execute("UPDATE items SET after = 0")
+            self.assertEqual(list(self.run_all(gate)), ["o/a#50"])
+            self.assertEqual(len(units.asked), 1)       # not once more for each item
+            self.assertEqual(desk.told[1], {"place": "7", "end": "1", "unused": "1"})
+            self.assertEqual([row[0] for row in gate.db.execute("SELECT tries FROM items")], [0, 0, 0])
+            self.assertIn(words, page.Page(self.folder, SETTINGS, PLAN).page())
+        gate.mute, gate.ask = (0, ""), Units()          # the owner has put it right
+        gate.db.execute("UPDATE items SET after = 0")
+        self.assertEqual(len(self.run_all(gate)), 3)
+        self.assertNotIn(words, page.Page(self.folder, SETTINGS, PLAN).page())
+
+
+class DeepSeek(unittest.TestCase):
+    """Against a small server that speaks like the API of DeepSeek."""
+
+    def setUp(self):
+        test = self
+        test.code, test.said, test.seen = 200, json.dumps({"kind": "work"}), None
+
+        class Api(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                test.seen = self.headers["Authorization"], json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                body = json.dumps(test.body if test.code != 200 else {"choices": [{"message": {"content": test.said}}],
+                                  "usage": {"prompt_tokens": 1000, "prompt_cache_hit_tokens": 400, "completion_tokens": 100}}).encode()
+                self.send_response(test.code)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *_):
+                pass
+        test.body = {"error": {"message": "no"}}
+        server = http.server.HTTPServer(("127.0.0.1", 0), Api)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        url = f"http://127.0.0.1:{server.server_port}/"
+        for patch in (mock.patch.dict(unit.URLS, deepseek=url, openrouter=url), mock.patch.dict(os.environ, no_proxy="127.0.0.1")):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def ask(self, key="k", service="deepseek", prices=None):
+        return unit.ask("deepseek-flash", {"kind": "issue", "title": "t", "text": "x", "files": []}, ("kind",), [], [], prices or {"deepseek-flash": [0.003, 0.15, 0.6]}, key, service)
+
+    def test_the_price_is_counted_by_the_tokens(self):
+        with mock.patch.object(unit, "deepseek_cost", lambda usage, price, real=unit.deepseek_cost: real(usage, price, 1798340000)):   # a Sunday
+            self.assertEqual(self.ask(), ({"kind": "work"}, 152))
+        self.assertEqual((self.seen[0], self.seen[1]["thinking"], self.seen[1]["response_format"]), ("Bearer k", {"type": "disabled"}, {"type": "json_object"}))
+        usage, price = {"prompt_tokens": 1000, "completion_tokens": 0}, [0.003, 0.15, 0.6]
+        monday = 1798416000                             # 2026-12-28 00:00 UTC
+        self.assertEqual([unit.deepseek_cost(usage, price, monday + h * 3600) for h in (0, 1, 4, 6, 10)], [150, 300, 150, 300, 150])
+
+    def test_what_is_not_on_the_lists_is_no_answer_but_costs(self):
+        for self.said in ('{"kind": "merge it"}', "   "):
+            said, cost = self.ask()
+            self.assertIsNone(said)
+            self.assertGreater(cost, 0)
+
+    def test_the_key_and_the_moment_are_told_apart(self):
+        for self.code, kind, why in ((401, unit.NoKey, "key refused"), (403, unit.NoKey, "key refused"), (402, unit.NoKey, "no balance"), (429, unit.Busy, "429"), (503, unit.Busy, "503")):
+            with self.assertRaisesRegex(kind, why):
+                self.ask()
+        self.code, self.body = 403, {"error": {"message": "flagged", "metadata": {"reasons": ["x"]}}}
+        with self.assertRaises(unit.Busy):              # OpenRouter: this text, not the key
+            self.ask(service="openrouter", prices=[1, 1])
+        self.seen = None
+        with self.assertRaisesRegex(unit.NoKey, "no key"):
+            self.ask(key="")
+        self.assertIsNone(self.seen)
 
 
 class Apart(Base):
