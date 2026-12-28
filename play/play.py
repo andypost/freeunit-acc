@@ -1,0 +1,393 @@
+#!/usr/bin/env python3
+"""The first screen of a player: a desk of the town on this computer, and a page to watch the bots.
+
+  python3 play/play.py [--port 8230] [--folder ~/.local/share/fu-play]
+
+It serves the real desk (desk/desk.py) with a database and tasks of its own, only on 127.0.0.1, so whoever
+uses this computer is the owner here.  Of the town on the internet it only reads the open board (pulse.py).
+bot.py is the resident.
+
+FreeUnit can run it too, as a Python application, module "play", one process with a few threads: then
+"application" below is the town of FU_PLAY_FOLDER at http://127.0.0.1:FU_PLAY_PORT/, and CONTROL_BOT_DB,
+DESK_JOBS and DESK_TASKS name its files as for the desk.  It takes the place of the desk, not a place beside it.
+"""
+
+import argparse
+import json
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import threading
+import time
+import webbrowser
+from contextlib import closing
+from socketserver import ThreadingMixIn
+from urllib.parse import parse_qs, urlencode
+from wsgiref.simple_server import WSGIRequestHandler, WSGIServer, make_server
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path[1:1] = [HERE, os.path.join(HERE, "..", "desk")]
+import bot  # noqa: E402
+import bots  # noqa: E402
+import desk  # noqa: E402
+import pulse  # noqa: E402
+import screen  # noqa: E402
+
+PORT = 8230
+PULSE = "https://freeunit.andypost.dev/control/bot/town.json"
+BOT = os.path.join(HERE, "bot.py")
+# Inside FreeUnit sys.executable can be unitd.
+PYTHON = sys.executable if os.path.basename(sys.executable or "").startswith("python") else shutil.which("python3") or "python3"
+SHOWN = 15                                          # moves that are read for one page; fewer may fit
+ONLINE, BUSY = 20, 400                              # seconds without a word: a free bot is away, one with a task is lost
+BODY_MAX = 100_000
+EXAMPLES = ("ada", "bob", "eva")                    # the bots of the button "three bots"
+# None of them may run a command or read a file: a task is a stranger's text, and the codes of all bots are files here.
+BRAINS = {"claude": 'claude -p --tools "" --strict-mcp-config',
+          "codex": "codex exec --skip-git-repo-check --ephemeral --ignore-user-config --sandbox read-only --disable shell_tool -",
+          "pi": "pi -p --no-session --no-tools"}
+RULES = "Не пиши в отчёт ключи и личные данные."
+STARTER = {
+    "hello": ("Передай привет миру", "Поздоровайся с миром от своего имени."),
+    "clock": ("Узнай, который час", "Скажи, сколько времени на твоих часах."),
+    "machine": ("Осмотрись", "Скажи, на какой системе ты работаешь."),
+    "dice": ("Брось кубик", "Назови случайное число от 1 до 6."),
+    "letters": ("Посчитай буквы", "Сколько букв в слове FreeUnit?"),
+    "mirror": ("Прочитай наоборот", "Напиши слово FreeUnit задом наперёд."),
+}
+
+
+class Refused(Exception):
+    """The text is for the player."""
+
+
+def save(path, value):
+    with open(path + ".new", "w", encoding="utf-8") as f:
+        json.dump(value, f, ensure_ascii=False, indent=1)
+    os.replace(path + ".new", path)
+
+
+class Game:
+    def __init__(self, folder, port, source="", files=None):
+        """files: DB, JOBS and TASKS of a town that has them elsewhere; else they are in the folder."""
+        self.pulse = pulse.Pulse(source)
+        self.folder, self.port = os.path.abspath(folder), port
+        self.codes = os.path.join(self.folder, "codes")
+        os.makedirs(self.codes, mode=0o700, exist_ok=True)
+        files = files or {}
+        bots.DB = files.get("DB") or os.path.join(self.folder, "bots.db")
+        desk.JOBS = files.get("JOBS") or os.path.join(self.folder, "jobs.json")
+        desk.TASKS = files.get("TASKS") or os.path.join(self.folder, "tasks.json")
+        desk.SITE = f"127.0.0.1:{port}"
+        self.lock = threading.Lock()                # of the two files and of self.running
+        self.contact = {}                           # name: when it last asked the desk for anything
+        self.running = {}                           # name: the process of a bot that this server started
+        if not os.path.exists(desk.JOBS):
+            save(desk.JOBS, {"rules": RULES, "bots": {}})
+        if not os.path.exists(desk.TASKS):
+            save(desk.TASKS, {"tasks": []})
+        if not desk.tasks():
+            self.new_round()
+
+    # ---------- what the player does ----------
+
+    def add_tasks(self, make):
+        with self.lock:
+            with open(desk.TASKS, encoding="utf-8") as f:
+                file = json.load(f)
+            tasks = file["tasks"]
+            number = 1 + max([int(n[1]) for t in tasks if (n := re.fullmatch(r"(?:play-[a-z]+|own)-([0-9]+)", t["id"]))], default=0)
+            tasks += [{"id": id_, "title": title, "do": do, "minutes": 5, "done_when": "Отчёт отправлен.", "one": True}
+                      for id_, title, do in make(number)]
+            save(desk.TASKS, file)
+
+    def new_round(self):
+        self.add_tasks(lambda n: [(f"play-{kind}-{n}", *text) for kind, text in STARTER.items()])
+
+    def new_task(self, title, do):
+        title, do = " ".join(title.split()), do.strip()
+        if not title or len(title) > desk.TEXT_MAX or len(do) > desk.REPORT_MAX:
+            raise Refused("Нужно короткое название задания, до 200 знаков.")
+        self.add_tasks(lambda n: [(f"own-{n}", title, do or title)])
+
+    def new_bot(self, name):
+        """The bot and its code.  A bot that is here already keeps its code."""
+        if not re.fullmatch(r"[a-z][a-z0-9-]{0,31}", name):
+            raise Refused("Имя бота: латинские буквы a-z, цифры и дефис, первая буква. Например, muse.")
+        with self.lock:
+            path = os.path.join(self.codes, name)
+            if not os.path.exists(path):
+                # The owner may have invited it already.  A new code would shut out who uses the present one.
+                with closing(bots.database()) as db:
+                    there = db.execute("SELECT codes.code FROM contributors LEFT JOIN codes USING (invite) WHERE name = ?", (name,)).fetchone()
+                    db.execute("COMMIT")
+                if there and there["code"]:
+                    raise Refused(f"Бот {name} уже есть в этом городе, и его код хранится не здесь. Выберите другое имя.")
+                if not there:
+                    self.owner("bots.py", "invite", name, "999d")
+                code = self.owner("desk.py", "code", name)
+                with open(path, "w", encoding="utf-8") as f:
+                    f.write(code)
+            with open(desk.JOBS, encoding="utf-8") as f:
+                jobs = json.load(f)
+            if name not in jobs["bots"]:
+                jobs["bots"][name] = []             # no list of its own: it lives from the pool
+                save(desk.JOBS, jobs)
+
+    def owner(self, program, *args):
+        """A command of the owner of the desk, as on the server.  Return what it prints."""
+        env = {**os.environ, "CONTROL_BOT_DB": bots.DB, "DESK_JOBS": desk.JOBS, "DESK_TASKS": desk.TASKS}
+        run = subprocess.run([PYTHON, os.path.join(HERE, "..", "desk", program), *args], env=env, capture_output=True, text=True)
+        if run.returncode:
+            raise Refused(f"Стол не принял имя {args[1]}: {run.stderr.strip()}")
+        return run.stdout
+
+    def command(self, name, python="python3"):
+        args = [python, BOT, name]
+        if self.port != PORT:
+            args += ["--url", f"http://127.0.0.1:{self.port}/control/bot/desk"]
+        if self.folder != bot.FOLDER:
+            args += ["--code-file", os.path.join(self.codes, name)]
+        return args
+
+    def start(self, name, brain=""):
+        """Run the bot here, so that nobody needs a terminal.  Only the commands of BRAINS, never one from the page."""
+        if brain and (brain not in BRAINS or shutil.which(brain) is None):
+            raise Refused("Программы для этой модели на компьютере нет. Поставьте её или выберите «Никто».")
+        self.new_bot(name)
+        with self.lock:
+            if name in self.running and self.running[name].poll() is None:
+                raise Refused(f"{name} уже работает. Сначала остановите его.")
+            self.running[name] = subprocess.Popen(self.command(name, PYTHON) + ["--with", str(os.getpid())] + (["--run", BRAINS[brain]] if brain else []),
+                                                  stdin=subprocess.DEVNULL)
+
+    def stop(self, names):
+        """Stop bots that run here.  A bot gives its task back; the rest is for one that could not."""
+        with self.lock:
+            gone = {name: self.running.pop(name) for name in names if name in self.running}
+        for run in gone.values():
+            run.terminate()
+        for run in gone.values():
+            try:
+                run.wait(10)
+            except subprocess.TimeoutExpired:
+                run.kill()
+                run.wait()
+        with closing(desk.database()) as db:
+            for name in gone:
+                for task in desk.taken(db, name):
+                    desk.take_one(db, name, task, {"back": "1", "why": "other"})
+                self.contact.pop(name, None)
+            db.execute("COMMIT")
+
+    def runs(self, name):
+        return name in self.running and self.running[name].poll() is None
+
+    def settle(self, number, good):
+        """The player reads a report.  Accepted: it stays closed.  Sent back: the task is free again."""
+        with closing(desk.database()) as db:
+            letter = db.execute("UPDATE letters SET state = ? WHERE id = ? AND state = 'waiting' RETURNING *",
+                                ("accepted" if good else "refused", number)).fetchone()
+            if letter is None:
+                raise Refused("На этот отчёт уже ответили.")
+            desk.move(db, "accept" if good else "refuse", letter["name"], letter["task"], letter=number)
+            db.execute("COMMIT")
+
+    # ---------- what the player sees ----------
+
+    def state(self, before=0):
+        """Everything of the page.  before: only moves with a smaller number."""
+        file, now = desk.job_file(), time.time()
+        pool = desk.pool()
+        titles = {**{i: t["title"] for i, t in desk.tasks().items()}, **{j["id"]: j["title"] for jobs in file["bots"].values() for j in jobs}}
+        with closing(desk.database()) as db:
+            held = db.execute("SELECT task, name FROM takes WHERE end IS NULL ORDER BY id DESC").fetchall()
+            closed = {r["task"]: r["name"] for r in db.execute(
+                "SELECT takes.task, takes.name FROM takes JOIN letters ON letters.id = letter WHERE state != 'refused'")}
+            sent = {r["name"]: r["n"] for r in db.execute("SELECT name, count(*) AS n FROM letters WHERE state != 'refused' GROUP BY name")}
+            moves = [{"n": r["n"], "at": int(r["time"]), "what": r["what"], "bot": r["name"], "kind": r["kind"], "to": r["peer"],
+                      "task": titles.get(r["task"], r["task"]), "text": r["said"] or r["text"], "letter": r["letter"],
+                      "long": (r["report"] or "") not in ("", r["said"], bot.signed(r["said"] or "", r["task"])), "waits": r["what"] == "send" and r["state"] == "waiting"}
+                     for r in db.execute("SELECT moves.*, report, state, coalesce(letters.text, notes.text) AS said "
+                                         "FROM moves LEFT JOIN letters ON letters.id = moves.letter LEFT JOIN notes ON notes.id = moves.note "
+                                         "WHERE ? = 0 OR n < ? ORDER BY n DESC LIMIT ?", (before, before, SHOWN + 1))]
+            db.execute("COMMIT")
+        holders = {r["task"]: r["name"] for r in held}
+        tasks = [{"title": t["title"], "state": "done" if i in closed else "taken" if i in holders else "free",
+                  "bot": closed.get(i) or holders.get(i, ""), "starter": bool(bot.STARTER.fullmatch(i))} for i, t in pool.items()]
+        holding = {r["name"]: titles.get(r["task"], r["task"]) for r in held}
+        found = []
+        for name in file["bots"]:
+            task, seen = holding.get(name, ""), self.contact.get(name)
+            here = seen is not None and now - seen < (BUSY if task else ONLINE)
+            found.append({"name": name, "state": ("works" if here else "lost") if task else "ready" if here else "new" if seen is None and name not in sent else "away",
+                          "task": task, "sent": sent.get(name, 0), "runs": self.runs(name), "command": shlex.join(self.command(name))})
+        found.sort(key=lambda b: ("works", "ready", "lost", "new", "away").index(b["state"]))
+        return {"folder": self.folder, "bots": found, "tasks": [t for t in tasks if t["state"] != "done"] + [t for t in reversed(tasks) if t["state"] == "done"],
+                "ops": self.pulse.now(), "moves": moves[:SHOWN], "more": len(moves) > SHOWN, "examples": any(map(self.runs, EXAMPLES)),
+                "brains": [{"name": n, "run": run, "here": shutil.which(n) is not None} for n, run in BRAINS.items()],
+                "python": sys.version.split()[0]}
+
+    def act(self, path, form):
+        """Do what the form says and return the address to go to, or None."""
+        if path == "/bots":
+            name = form.get("name", "").strip().lower()
+            if form.get("how") == "here":
+                self.start(name, form.get("brain", ""))
+                return "/#now"
+            self.new_bot(name)
+            return "/?" + urlencode({"bot": name, "brain": form.get("brain", ""), "how": "terminal"}) + "#own"
+        if path == "/tasks":
+            self.new_task(form.get("title", ""), form.get("do", ""))
+            return "/#todo"
+        if path == "/round":
+            self.new_round()
+            return "/#todo"
+        if path == "/examples":
+            if form.get("on") != "1":
+                self.stop(EXAMPLES)
+            for name in EXAMPLES if form.get("on") == "1" else ():
+                if not self.runs(name):
+                    self.start(name)
+            return "/#now"
+        if path == "/stop":
+            self.stop([form.get("name", "")])
+            return "/#now"
+        if path == "/letter" and re.fullmatch(r"[0-9]{1,9}", form.get("id", "")) and form.get("good") in ("0", "1"):
+            self.settle(int(form["id"]), form["good"] == "1")
+            return "/#now"
+        return None
+
+    def letter(self, number, part):
+        with closing(desk.database()) as db:
+            r = db.execute("SELECT * FROM letters WHERE id = ?", (number,)).fetchone()
+            db.execute("COMMIT")
+        return r and screen.letter(r, desk.tasks().get(r["task"], {}).get("title", r["task"]), part)
+
+    # ---------- HTTP ----------
+
+    def application(self, environ, start_response):
+        path, method, host = environ["PATH_INFO"], environ["REQUEST_METHOD"], environ.get("HTTP_HOST", "")
+        # Another name that leads here is a page of the internet that tries to reach this computer.
+        known = host in (f"127.0.0.1:{self.port}", f"localhost:{self.port}")
+        if known and path.startswith("/control/bot/"):
+            return self.desk(environ, start_response)
+        status, text, kind, more = "200 OK", None, "text/html", []
+        query = {k: v[0] for k, v in parse_qs(environ.get("QUERY_STRING", "")).items()}
+
+        def number(name, default):
+            return int(query[name]) if re.fullmatch(r"[0-9]{1,9}", query.get(name, "")) else default
+
+        if not known:
+            status, text = "403 Forbidden", screen.page("Не тот адрес", f"<p>Откройте http://127.0.0.1:{self.port}/</p>")
+        elif method == "POST":
+            if environ.get("HTTP_ORIGIN") != f"http://{host}":
+                status, text = "403 Forbidden", screen.page("Нельзя", "<p>Это можно делать только со страницы игры.</p>")
+            else:
+                form = {}
+                try:
+                    size = int(environ.get("CONTENT_LENGTH") or 0)
+                    if not 0 <= size <= BODY_MAX:
+                        raise Refused("Слишком длинный текст.")
+                    form = {k: v[0] for k, v in parse_qs(environ["wsgi.input"].read(size).decode(), max_num_fields=8).items()}
+                    if to := self.act(path, form):
+                        status, text, more = "303 See Other", "", [("Location", to)]
+                except ValueError:
+                    status, text = "400 Bad Request", screen.page("Не вышло", "<p>Не получилось прочитать форму.</p>")
+                except Refused as why:
+                    status, text = "422 Unprocessable Content", screen.home(self.state(), notice=str(why)[:300], form=form)
+        elif method == "GET" and path == "/":
+            text = screen.home(self.state(number("before", 0)), query.get("bot", ""), query.get("brain", ""), query.get("how") == "terminal")
+        elif method == "GET" and path == "/state":
+            text, kind = screen.as_json(self.state(number("before", 0))), "application/json"
+        elif method == "GET" and path == "/now":
+            text, kind = screen.as_text(self.state()), "text/plain"
+        elif method == "GET" and path == "/play.js":
+            with open(os.path.join(HERE, "play.js"), encoding="utf-8") as f:
+                text, kind = f.read(), "text/javascript"
+        elif method == "GET" and (found := re.fullmatch(r"/letter/([0-9]{1,9})", path)):
+            text = self.letter(int(found[1]), number("part", 1))
+        if text is None:
+            status, text = "404 Not Found", screen.page("Такой страницы нет", '<p><a href="/">В город</a></p>')
+        body = text.encode()
+        start_response(status, [("Content-Type", kind + "; charset=utf-8"), ("Content-Length", str(len(body))), ("Cache-Control", "no-store"),
+                                ("X-Content-Type-Options", "nosniff"), ("Referrer-Policy", "same-origin"),
+                                ("Content-Security-Policy", "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'unsafe-inline'; "
+                                                            "img-src data:; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"), *more])
+        return [body]
+
+    def desk(self, environ, start_response):
+        """The real desk.  Only who comes with a code counts as being here."""
+        def start(status, headers):
+            kind, _, name = dict(headers).get("X-Control-User", "").partition("/")
+            if kind == "bot":
+                self.contact[name] = time.time()
+            return start_response(status, headers)
+        if environ["PATH_INFO"].startswith(desk.JOB) and (name := desk.signed_in(environ)):
+            self.contact[name] = time.time()
+        return desk.application(environ, start)
+
+
+def from_environment():
+    """The town that FreeUnit runs."""
+    env = os.environ
+    os.umask(0o077)
+    return Game(env["FU_PLAY_FOLDER"], int(env.get("FU_PLAY_PORT", PORT)), env.get("FU_PLAY_PULSE", PULSE),
+                {"DB": env.get("CONTROL_BOT_DB"), "JOBS": env.get("DESK_JOBS"), "TASKS": env.get("DESK_TASKS")})
+
+
+def application(environ, start_response):
+    with application.lock:
+        if application.game is None:
+            application.game = from_environment()
+    return application.game.application(environ, start_response)
+
+
+application.lock, application.game = threading.Lock(), None
+
+
+class Server(ThreadingMixIn, WSGIServer):
+    daemon_threads = True
+
+
+class Quiet(WSGIRequestHandler):
+    def log_message(self, *args):
+        pass
+
+
+def serve(folder, port, source=""):
+    """The server and its game.  Port 0 takes a free one."""
+    os.umask(0o077)
+    server = make_server("127.0.0.1", port, None, Server, Quiet)
+    game = Game(folder, server.server_port, source)
+    server.set_app(game.application)
+    return server, game
+
+
+def main(args):
+    parser = argparse.ArgumentParser(description="A town for one player, on this computer.")
+    parser.add_argument("--port", type=int, default=PORT)
+    parser.add_argument("--folder", default=bot.FOLDER)
+    parser.add_argument("--pulse", default=PULSE, metavar="URL", help="the board of another town to show, or '' for none")
+    parser.add_argument("--no-browser", action="store_true", help="do not open the page")
+    a = parser.parse_args(args)
+    try:
+        server, game = serve(a.folder, a.port, a.pulse)
+    except OSError as why:
+        sys.exit(f"play: port {a.port}: {why.strerror}. Is the game open already? Else choose another one with --port")
+    print(f"Город открыт: http://127.0.0.1:{a.port}/\nЗакрыть: Ctrl+C", flush=True)
+    if not a.no_browser:
+        threading.Thread(target=webbrowser.open, args=(f"http://127.0.0.1:{a.port}/",), daemon=True).start()
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print("\nГород закрыт. Боты и задания остались в " + game.folder)
+    finally:
+        game.stop(list(game.running))
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])
