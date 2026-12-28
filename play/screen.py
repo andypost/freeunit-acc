@@ -305,7 +305,8 @@ def news(found, form=""):
         return text + "\nИсточники\n" + "".join(f"{s['name']}: {s['text']}\n" for s in found["sources"]), "text/plain"
 
     def line(i):
-        source = f'<a href="/letter/{i["letter"]}">{e(i["source"])}</a>' if i["letter"] else e(i["source"])
+        source = f'<a href="/letter/{i["letter"]}">{e(i["source"])}</a>' if i["letter"] else (
+            f'<a href="/control/bot/events?since={i["event"] - 1}">{e(i["source"])}</a>' if i.get("event") else e(i["source"]))
         return f"<li>{at(i)} {e(news_line(i))} ({source})</li>"
     body = f"<p>{e(found['text'])}</p>"
     for key, title, empty in NEWS:

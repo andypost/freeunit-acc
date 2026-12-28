@@ -19,8 +19,9 @@ from unittest import mock
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 
-import news  # noqa: E402
-import play  # noqa: E402
+import play  # noqa: E402  It says where the desk is.
+
+news = play.news
 
 
 def at(clock, day=27):
@@ -74,7 +75,7 @@ class Morning(unittest.TestCase):
     def test_no_data_is_said_and_is_not_called_quiet(self):
         self.move("19:59", "step", "pi", 26, kind="run")
         found = self.news()
-        self.assertEqual(found["text"], "Утренние новости, 27 декабря. Нет данных: с 20:00 до 09:12 на доске нет ни одной записи.")
+        self.assertEqual(found["text"], "Утренние новости, 27 декабря. Нет данных: с 20:00 до 09:12 в городе нет ни одного события.")
         self.assertIn("не пришёл", found["sources"][1]["text"])
         self.assertIn("нет данных", found["sources"][2]["text"])
         self.move("23:00", "step", "pi", 26, kind="run")
@@ -95,7 +96,7 @@ class Morning(unittest.TestCase):
         self.assertLess(page.index("<h2>Сломалось"), page.index("<h2>Сделано"))
         self.assertIn(f'03:10 Ночная проверка: упал шаг 3 из 7, поставить игру (<a href="/letter/{n}">отчёт {n}</a>)', page)
         self.assertIn(f'<a href="/letter/{a}">отчёт {a}</a>', page)
-        self.assertIn("(доска, запись ", page)
+        self.assertRegex(page, r'\(<a href="/control/bot/events\?since=[0-9]+">событие [0-9]+</a>\)')
 
     def test_a_repaired_thing_is_not_broken(self):
         self.move("01:00", "back", "eva", job="play-dice-1", kind="silent")
@@ -111,6 +112,48 @@ class Morning(unittest.TestCase):
         found = self.news()
         self.assertEqual((found["broken"], len(found["fixed"]), found["done"]), ([], 2, []))
         self.assertIn("Поломок не видно. Сломалось и уже исправлено: 2. Ночная проверка: путь игрока пройден, шагов 7, замечаний 0.", found["text"])
+
+    def sites(self, clock, day=27, **state):
+        now, self.time = self.time, at(clock, day)
+        play.desk.events.states("sites", {name: (what, kind) for name, (what, kind) in state.items()})
+        self.time = now
+
+    def test_a_site_that_is_down_since_before_the_night(self):
+        self.sites("10:00", 26, shop=("works", ""), blog=("works", ""), old=("works", ""))
+        self.sites("15:00", 26, shop=("off", ""), blog=("trouble", "503"), old=("off", ""))
+        self.sites("16:00", 26, shop=("off", ""), blog=("works", ""), old=("off", ""))
+        self.sites("22:00", 26, shop=("off", ""), blog=("trouble", "timeout"))      # "old" was removed by its owner
+        found = self.news()
+        self.assertEqual([b["text"] for b in found["broken"]], ["сайт shop не отвечает", "сайт blog отвечает слишком долго"])
+        self.sites("08:00", shop=("works", ""), blog=("trouble", "timeout"))
+        found = self.news()
+        self.assertEqual(([b["text"] for b in found["broken"]], [b["text"] for b in found["fixed"]]),
+                         (["сайт blog отвечает слишком долго"], ["сайт shop не отвечает"]))
+
+    def test_the_first_night_with_events(self):
+        """A town that had a journal before it had events loses nothing."""
+        self.letter("22:00", "ada", "Старое", 26)
+        self.move("23:00", "back", "eva", 26, job="play-dice-1", kind="silent")
+        with closing(play.desk.database()) as db:
+            db.execute("DELETE FROM events")
+            db.execute("COMMIT")
+        self.assertIn("Сломалось: eva больше не отвечает", self.news()["text"])
+        self.assertIn("(доска, запись ", self.call("/news")[1])
+        self.letter("08:00", "bob", "Новое")
+        found = self.news()
+        self.assertEqual([d["title"] for d in found["done"]], ["Новое", "Старое"])
+        self.assertIn("но до 08:00 только доска", found["sources"][0]["text"])
+
+    def test_a_unit_that_stopped(self):
+        now, self.time = self.time, at("02:00")
+        for name, why in (("pi", "failed"), ("dot", "owner"), ("muse", "limit")):
+            play.desk.unit_moves(name, "start", "schedule")
+            play.desk.unit_moves(name, "stop", why)
+        play.desk.unit_moves("muse", "start", "owner")
+        self.time = now
+        found = self.news()
+        self.assertEqual(([b["text"] for b in found["broken"]], len(found["fixed"])), (["работа pi прервалась"], 1))
+        self.assertIn("на связи были: pi, dot, muse", found["text"])
 
     def test_the_night_ends_when_a_person_comes(self):
         self.time = at("06:00")

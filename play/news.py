@@ -1,6 +1,6 @@
 """The morning news of the town: what broke in the night and what was done, one phrase and a list with sources.
 
-Nothing is stored and no model writes it.  The phrase is counted anew from the journal of the desk, so a report
+Nothing is stored and no model writes it.  The phrase is counted anew from the events of the town (docs/events.md), so a report
 that was accepted since, or a task that somebody did after all, is told as it is now.  Only the end of the night
 is remembered, in memory: the moment when somebody first opened the page in the morning.
 
@@ -11,6 +11,9 @@ import os
 import re
 import sys
 import time
+from contextlib import closing
+
+import desk
 
 sys.path.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "town"))
 try:
@@ -24,9 +27,11 @@ ALARM, CALM = "Тревога: ", "Тревога снята: "        # a step 
 FAILED = "не вышло: "                               # a step of bot.py that could not do its task
 NOW = 600                                           # seconds: the weather is known only for now, so only for a night that ended just now
 NAMED, TITLE = 2, 80                                # things that the phrase names, the rest is counted; characters of one name
+PAGE = 1_000_000                                    # bytes of events that are read at once
 MONTHS = "января февраля марта апреля мая июня июля августа сентября октября ноября декабря".split()
 GAVE_BACK = {"silent": "{} больше не отвечает, задание {} вернулось на доску", "limit": "у {} кончился лимит, задание {} вернулось на доску",
              "access": "у {} нет доступа для задания {}"}
+STOPPED = {"failed": "работа {} прервалась", "silent": "{} больше не отвечает", "limit": "у {} кончился лимит"}
 
 
 def hour_of(day, hour, before=0):
@@ -56,49 +61,108 @@ def many(n, one, few, more):
 
 # ---------- the facts ----------
 
-def facts(db, titles, start, end):
-    """What the journal of the desk says about the night, as {"broken", "fixed", "done", "check", "seen", "from"}.
+def listed(**which):
+    """All events that fit, oldest first: desk/events.py gives them page by page."""
+    found = desk.events.read(size=PAGE, **which)
+    rows = found["events"]
+    while found["more"]:
+        found = desk.events.read(since=found["next"], size=PAGE, source=which.get("source", ""))
+        rows += found["events"]
+    return rows
 
-    This is the only place that reads the journal: another source of events replaces this function.
-    A line after the end only says that something was repaired.  "from": where the journal begins, if that is later.
+
+def letters_of(numbers):
+    with closing(desk.database()) as db:
+        found = {n: db.execute("SELECT id, name, text, state FROM letters WHERE id = ?", (n,)).fetchone() for n in numbers}
+        db.execute("COMMIT")
+    return {n: r for n, r in found.items() if r}
+
+
+def journal(start, end):
+    """The moves of the desk before the list of events began, in the shape of events.  Their numbers are of another list."""
+    with closing(desk.database()) as db:
+        moves = db.execute("SELECT * FROM moves WHERE time >= ? AND time < ? AND what != 'note' ORDER BY n", (start, end)).fetchall()
+        db.execute("COMMIT")
+    return [{"n": None, "move": r["n"], "at": r["time"], "from": "desk", "who": r["name"], "what": r["what"], "why": r["kind"], "job": r["task"],
+             "text": r["text"], **({"letter": r["letter"]} if r["letter"] else {})} for r in moves]
+
+
+def site_trouble(event):
+    if event["what"] == "off":
+        return f"сайт {event['thing']} не отвечает"
+    kind = event.get("kind", "")
+    return f"сайт {event['thing']} " + ("отвечает слишком долго" if kind == "timeout" else f"отвечает ошибкой {kind}".rstrip())
+
+
+def facts(titles, start, end):
+    """What the events of the town (docs/events.md) say about the night: {"broken", "fixed", "done", "check", "seen", "from"}.
+
+    An event after the end only says that something was repaired.  "from": where the list begins, if that is later than the night.
+    A site that fell before the night and is still down is broken too, so of the sites all events are read.
     """
-    rows = db.execute("SELECT moves.*, letters.text AS title, letters.state, letters.name AS author FROM moves LEFT JOIN letters ON letters.id = moves.letter "
-                      "WHERE moves.time >= ? ORDER BY n", (start,)).fetchall()
-    first = db.execute("SELECT n, time FROM moves ORDER BY n LIMIT 1").fetchone()
+    letters_of([])                                  # the desk first writes down who fell silent
+    first = desk.events.read(since=0, size=1)["events"]
+    began = first[0].get("first", first[0]["at"]) if first else int(time.time()) + 1
+    rows = [e for e in listed(source="sites", after=0) if e["at"] < start] + (journal(start, began) if began > start else []) + listed(after=start)
+    letters = letters_of({e["letter"] for e in rows if "letter" in e})
     found = {"broken": [], "fixed": [], "done": [], "check": None, "seen": [],
-             "from": first["time"] if first and first["n"] > 1 and first["time"] > start else None}
+             "from": began if first and began > start else None}
     trouble, reports = {}, {}
     for r in rows:
-        inside, who, text = r["time"] <= end, r["name"], r["text"]
-        task = f"«{short(titles.get(r['task'], r['task']))}»"
+        inside, who, what, text = r.get("first", r["at"]) <= end, r["who"] or "", r["what"], r.get("text", "")
+        job, why, letter = r.get("job", ""), r.get("why", ""), letters.get(r.get("letter"))
+        task = f"«{short(titles.get(job, job))}»"
 
-        def broke(key, said, source, r=r, who=who):
+        def broke(key, said, r=r, who=who):
             old = trouble.get(key, {"times": 0})
-            trouble[key] = {"at": r["time"], "who": who, "text": said, "source": source, "letter": r["letter"], "times": old["times"] + 1, "fixed": False}
+            trouble[key] = {"at": r["at"], "who": who, "text": said, "source": f"событие {r['n']}" if r["n"] else f"доска, запись {r['move']}",
+                            "event": r["n"], "letter": None,
+                            "times": old["times"] + r.get("times", 1), "fixed": False}
 
-        if inside and who not in found["seen"] and who != NIGHT and r["what"] not in ("accept", "refuse") and not (r["what"] == "back" and r["kind"] == "silent"):
-            found["seen"].append(who)
-        if r["what"] == "send" and who == NIGHT and r["title"] and r["title"].startswith(CHECK):
-            said = short(r["title"][len(CHECK):])
+        def repaired(key):
+            if key in trouble:
+                trouble[key]["fixed"] = True
+
+        if r["from"] == "sites":
+            key = ("site", r["thing"])
+            if "bad" in r:
+                if inside:
+                    broke(key, site_trouble(r))
+            elif r.get("kind") == "removed":        # nobody repaired it, and nobody misses it
+                trouble.pop(key, None)
+            elif what == "works":
+                if r["at"] < start:
+                    trouble.pop(key, None)          # over before the night
+                repaired(key)
+            continue
+        if r["from"] == "units":
+            if what == "start":
+                repaired(("unit", who))
+            elif what == "stop" and why in STOPPED and inside:
+                broke(("task", job) if job else ("unit", who), STOPPED[why].format(who))
+        elif r["from"] != "desk":
+            continue
+        elif what == "send" and who == NIGHT and letter and letter["text"].startswith(CHECK):
+            said = short(letter["text"][len(CHECK):])
             if inside or found["check"]:            # the newest one counts, also when it came later
-                found["check"] = {"at": r["time"], "who": who, "text": "Ночная проверка: " + said, "source": f"отчёт {r['letter']}",
-                                  "letter": r["letter"], "broken": said.startswith("упал"), "times": 1}
-        elif r["what"] in ("send", "accept", "refuse"):
-            if r["what"] == "send" and r["task"] and r["state"] != "refused":
-                for (kind, what), item in trouble.items():
-                    item["fixed"] = item["fixed"] or (kind == "task" and what == r["task"])
-            if inside and r["title"] is not None and r["author"] != NIGHT:
-                old = reports.get(r["letter"], {"sent": False})
-                reports[r["letter"]] = {"at": r["time"], "who": r["author"], "title": short(titles.get(r["task"], "") or r["title"]), "letter": r["letter"],
-                                        "state": r["state"], "sent": old["sent"] or r["what"] == "send", "source": f"отчёт {r['letter']}"}
-        elif inside and r["what"] == "back" and r["kind"] in GAVE_BACK:
-            broke(("task", r["task"]), GAVE_BACK[r["kind"]].format(who, task), f"доска, запись {r['n']}")
-        elif inside and r["what"] == "step" and r["task"] and text.startswith(FAILED):
-            broke(("task", r["task"]), f"у {who} не вышло задание {task}", f"доска, запись {r['n']}")
-        elif inside and r["what"] == "step" and text.startswith(ALARM):
-            broke((who, text[len(ALARM):]), f"тревога от {who}: {short(text[len(ALARM):])}", f"доска, запись {r['n']}")
-        elif r["what"] == "step" and text.startswith(CALM) and (who, text[len(CALM):]) in trouble:
-            trouble[who, text[len(CALM):]]["fixed"] = True
+                found["check"] = {"at": r["at"], "who": who, "text": "Ночная проверка: " + said, "source": f"отчёт {letter['id']}",
+                                  "letter": letter["id"], "broken": said.startswith("упал"), "times": 1}
+        elif what in ("send", "accept", "refuse"):
+            if what == "send" and job and letter and letter["state"] != "refused":
+                repaired(("task", job))
+            if inside and letter and letter["name"] != NIGHT:
+                reports[letter["id"]] = {"at": r["at"], "who": letter["name"], "title": short(titles.get(job, "") or letter["text"]),
+                                         "letter": letter["id"], "state": letter["state"], "source": f"отчёт {letter['id']}"}
+        elif inside and what == "back" and why in GAVE_BACK:
+            broke(("task", job), GAVE_BACK[why].format(who, task))
+        elif inside and what == "step" and job and text.startswith(FAILED):
+            broke(("task", job), f"у {who} не вышло задание {task}")
+        elif inside and what == "step" and text.startswith(ALARM):
+            broke((who, text[len(ALARM):]), f"тревога от {who}: {short(text[len(ALARM):])}")
+        elif what == "step" and text.startswith(CALM):
+            repaired((who, text[len(CALM):]))
+        if inside and who not in ("", NIGHT, *found["seen"]) and what not in ("accept", "refuse", "stop") and why != "silent":
+            found["seen"].append(who)
     found["done"] = list(reports.values())
     for item in trouble.values():
         found["fixed" if item.pop("fixed") else "broken"].append(item)
@@ -112,9 +176,9 @@ def named(items):
     return items[:NAMED], (f" и ещё {len(items) - NAMED}" if len(items) > NAMED else "")
 
 
-def gather(db, titles, now, start, end, sky=None):
+def gather(titles, now, start, end, sky=None):
     """The news of one night.  sky: a report of the weather (fu-weather/1) or None."""
-    found = facts(db, titles, start, end)
+    found = facts(titles, start, end)
     broken, done, check = found["broken"], found["done"], found["check"]
     if check and check["broken"]:
         broken.insert(0, check)
@@ -128,7 +192,7 @@ def gather(db, titles, now, start, end, sky=None):
     span = f"с {clock(start)} до {clock(end)}"
     good = check and not check["broken"]
     if not (broken or found["fixed"] or done or good or found["seen"]):
-        text = f"{head} Нет данных: {span} на доске нет ни одной записи."
+        text = f"{head} Нет данных: {span} в городе нет ни одного события."
     else:
         first, more = named(broken)
         said = [f"Сломалось: {'; '.join(b['text'][0].lower() + b['text'][1:] for b in first)}{more}." if broken else "Поломок не видно."]
@@ -145,7 +209,7 @@ def gather(db, titles, now, start, end, sky=None):
             said.append("Отчётов нет" + (f", на связи были: {', '.join(found['seen'][:5])}" if found["seen"] else "") + ".")
         text = " ".join([head, *said])
 
-    desk = f"записи доски {span}" + (f", но старые уже удалены, журнал начинается в {clock(found['from'])}" if found["from"] else "")
+    seen = f"доска, юниты и сайты {span}" + (f", но до {clock(found['from'])} только доска" if found["from"] else "")
     if weather is None or fresh and sky is None:
         air = "нет данных: в городе нет сайтов или счётчика погоды"
     elif not fresh:
@@ -154,7 +218,7 @@ def gather(db, titles, now, start, end, sky=None):
         air = sky["text"]
     return {"format": "fu-news/1", "since": start, "until": end, "text": text, "broken": broken, "fixed": found["fixed"],
             "done": sorted(done, key=lambda d: -d["at"]),
-            "sources": [{"name": "Доска", "text": desk + "."},
+            "sources": [{"name": "События города", "text": seen + "."},
                         {"name": "Ночная проверка", "text": f"{check['source']}, {clock(check['at'])}." if check else "нет данных: за ночь её отчёт не пришёл."},
                         {"name": "Погода сайтов", "text": air.rstrip(".") + "."},
                         {"name": "Тревоги", "text": f"шаги юнитов со словом «{ALARM.strip()}»."}]}
@@ -166,7 +230,7 @@ class News:
     def __init__(self):
         self.end = ("", None)                       # day, moment
 
-    def now(self, db, titles, folder, opened=False, asked=False):
+    def now(self, titles, folder, opened=False, asked=False):
         now = time.time()
         day, start, end = night(now, int(now) if asked else None)
         # What was gathered by command before the morning lasts until the morning.
@@ -175,4 +239,4 @@ class News:
             self.end, kept = (day, end), True
         if kept:
             _, start, end = night(now, self.end[1])
-        return gather(db, titles, now, start, end, weather.look(folder) if weather and now - end < NOW else None)
+        return gather(titles, now, start, end, weather.look(folder) if weather and now - end < NOW else None)

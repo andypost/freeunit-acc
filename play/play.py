@@ -238,10 +238,7 @@ class Game:
     def news(self, opened=False, asked=False):
         """The morning news.  opened: a person opened the page; asked: gather them now."""
         titles = {**{i: t["title"] for i, t in desk.tasks().items()}, **{j["id"]: j["title"] for jobs in desk.job_file()["bots"].values() for j in jobs}}
-        with closing(desk.database()) as db:
-            found = self.paper.now(db, titles, self.folder, opened, asked)
-            db.execute("COMMIT")
-        return found
+        return self.paper.now(titles, self.folder, opened, asked)
 
     def state(self, before=0, opened=False):
         """Everything of the page.  before: only moves with a smaller number."""
