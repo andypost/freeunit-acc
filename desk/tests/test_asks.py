@@ -37,7 +37,7 @@ class Asks(Desk):
 
     def pass_hours(self, hours):
         with closing(desk.database()) as db:
-            db.execute("UPDATE asks SET until = until - ?", (hours * 3600,))
+            db.execute("UPDATE requests SET until = until - ?", (hours * 3600,))
             db.execute("COMMIT")
 
     def journal(self):

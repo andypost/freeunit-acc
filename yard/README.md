@@ -12,6 +12,7 @@ Python 3.9 or later, nothing to install. No answer is over 16 KB.
 | Address | What |
 |---|---|
 | `/`, `/at?id=…` | everything; one issue or direction in detail |
+| `/path`, `/merge` | the way of each pull request to the merge, as a page and as lines for `curl` |
 | `/open` | open issues that have no pull request |
 | `/news` | what happened, newest first |
 | `/now` | one line for each pull request, for `curl` |
@@ -53,6 +54,29 @@ Review-as: security
 
 The place is empty again ("out of date") when new commits come. A review without
 this line counts as read and fills no place.
+
+## The way to the merge
+
+The rule for the repositories in `merge` of the plan: a pull request is ready when CI,
+the review of Astra and the review of dsh are all clean on one and the same head, and no
+finding is open. The owner can waive a finding by name. The owner merges.
+
+The rule is counted in one place, `tools/merge-ready` of freeunit-harness (a draft, pull
+request 96, on 2026-12-28), which prints `fu-merge/1` with `--json`. The yard shows it:
+
+```sh
+python3 yard/yard.py --merge-ready ~/freeunit-harness/tools/merge-ready
+```
+
+After each round it asks the script about the pull requests with a line `Review-gate: ...`
+from somebody with rights in the repository. Without the flag nothing is started, and you put
+the answers there yourself: `tools/merge-ready N --json > ~/.local/share/fu-yard/merge/N.json`,
+or name another folder with `--answers`. `--merge-git CLONE` is passed on as `--git`, so that a
+review counts for a new head with the same code; the script fetches into that clone.
+
+The yard never says "ready" by itself. It only takes a YES away: after a new head, after an
+hour, when a check in the answer is not clean, or when GitHub shows by now checks that are not
+green or a conflict. No file, a broken one or a script that failed is no answer.
 
 ## News
 

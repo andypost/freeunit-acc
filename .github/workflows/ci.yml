@@ -110,7 +110,7 @@ jobs:
   # The desk of the town and the friends page.  Standard library only.
   desk:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
 
@@ -143,6 +143,19 @@ jobs:
 
       - name: Tests of the gateway and the map for K3s
         run: python3 -I -m unittest discover -s k3s-town/tests -v
+
+      - name: Tests of the gates, and the invented items
+        run: python3 gates/suite.py
+
+      # Two towns on this machine; ssh-keygen is on the runner.
+      - name: Tests of the gate between two towns
+        run: python3 -I -m unittest discover -s gate/tests -v
+
+      - name: Tests of the crew
+        run: python3 -I -m unittest discover -s crew/tests -v
+
+      - name: Tests of the page for DDEV projects
+        run: python3 -I -m unittest discover -s ddev-town/tests -v
 
   # The checks of the town.  The way through a real FreeUnit is not run here:
   # it needs the wasm-wasi-component module, see docs/checks.md.

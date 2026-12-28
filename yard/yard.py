@@ -24,6 +24,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[1:1] = [HERE, os.path.join(HERE, "..", "play"), os.path.join(HERE, "..", "houses")]
 import houses  # noqa: E402
 import hub  # noqa: E402
+import merge  # noqa: E402
 import pulse  # noqa: E402
 from screen import OPS_STATES, ROOM, STYLE, e, fit  # noqa: E402
 
@@ -33,6 +34,11 @@ NONE = "none"                                       # the address of the place f
 STATES = {"starts": "черновик", "works": "открыт", "trouble": "есть препятствие", "nodata": "ещё не прочитан"}
 CI = {"red": "проверки красные", "green": "проверки зелёные", "wait": "проверки идут", "none": "проверок нет"}
 ROLES = {"made": "писал", "read": "читал", "comment": "комментировал"}
+ANSWERS = {"YES": "можно сливать, решает Andy", "NO": "сливать нельзя", "WAITING": "ждём", None: "ответа скрипта нет"}
+WHYS = {"moved": "после проверки пришёл новый код, ревью нужны снова", "unclear": "скрипт ответил «да», но не все проверки чистые", "late": "скрипт ответил «да», но это было давно, нужно спросить снова", "github": "скрипт ответил «да», но на GitHub проверки не зелёные или есть конфликт"}
+CLEAN = {"clean": "чисто", "open": "есть замечания", "waiting": "ждём", "old": "устарело"}
+CHECKS = {"ci": "CI", "astra": "Astra", "dsh": "dsh", "codex": "Codex", "pr": "Сам PR"}
+LEVELS = {"blocker": "блокирует", "important": "важных", "minor": "мелких"}
 PLACES = {"empty": "нужно", "done": "есть", "old": "устарело, нужно ещё раз", "trouble": "просит правок"}
 NEWS = {"issues": "задача", "issue_comment": "комментарий", "pull_request": "PR", "pull_request_review": "ревью", "pull_request_review_comment": "замечание к коду"}
 ACTIONS = {"opened": "новое", "created": "новое", "submitted": "новое", "started": "новое", "closed": "закрыто", "merged": "влито",
@@ -53,9 +59,11 @@ def ago(at):
 
 
 class Yard:
-    def __init__(self, folder, plan, desk="", hook=False, fetch=None):
+    def __init__(self, folder, plan, desk="", hook=False, fetch=None, answers=None, tool=None, clone=None):
         os.makedirs(folder, mode=0o700, exist_ok=True)
         self.hub = hub.Hub(folder, plan, fetch)
+        self.merge = merge.Answers(answers or os.path.join(folder, "merge"), tool, clone)
+        self.hub.after = self.ask
         self.pulse, self.desk_repo = pulse.Pulse(desk), plan.get("desk_repo", "")
         self.hook, self.forwards = hook, []
         self.passing = secrets.token_hex(32)        # for the forwards of this run: gh takes a secret only in its command line, which others can see
@@ -79,6 +87,10 @@ class Yard:
 
     # ---------- what there is to show ----------
 
+    def ask(self):
+        """Ask merge-ready about the pull requests that have a verdict of a review: these are on their way."""
+        self.merge.ask([h["id"] for h in self.hub.picture["houses"] if h.get("gate") and h["id"].partition("#")[0] in self.hub.plan.get("merge", [])])
+
     def now_on(self):
         """{item: [(bot, state)]} from the desk.  A bare number means the repository that the desk works for."""
         found = {}
@@ -91,7 +103,7 @@ class Yard:
 
     def look(self):
         """The picture with the bots in it: houses that know their residents, by village."""
-        picture, workers, now = self.hub.picture, self.hub.workers(), self.now_on()
+        picture, workers, now, answers = self.hub.picture, self.hub.workers(), self.now_on(), self.merge.read()[0]
         waits = {}
         for r in picture["roads"]:
             waits.setdefault(r["from"], []).append(r["to"])
@@ -108,7 +120,8 @@ class Yard:
         by_id = {v["id"]: v for v in villages}
         for h in picture["houses"]:
             did, does = people(h["id"])
-            by_id.get(h["in"], villages[-1])["houses"].append({**h, "bots": did, "busy": does, "after": waits.get(h["id"], []), "live": live.get(h["id"])})
+            by_id.get(h["in"], villages[-1])["houses"].append({**h, "bots": did, "busy": does, "after": waits.get(h["id"], []), "live": live.get(h["id"]),
+                                                                  "way": merge.way(h, answers.get(h["id"]))})
         return villages
 
     # ---------- pages ----------
@@ -138,11 +151,14 @@ class Yard:
             return (f"<h2>{link('/at?id=' + quote(v['id']), v['name'])}</h2><p>{belongs(v)}"
                     + (f"<br>Не хватает ревью: {e(', '.join(missing))}." if missing else "") + f"</p><ul>{houses}</ul>")
         lone = sum(v["kind"] == "issue" and v["native"] == "open" and not v["houses"] for v in villages)
+        asked, drafts = self.ways()
+        known = [h["way"]["answer"] for h in asked if h["way"]["answer"]]
+        ready = known.count("YES")
         news = "".join(map(self.news_line, self.hub.news(5))) or "<li>Новостей ещё нет.</li>"
-        return self.fitted("Верфь: задачи и PR", f'<h2>Новое на GitHub</h2><ul>{news}</ul><p><a href="/news">Все новости</a></p>',
+        return self.fitted("Верфь: задачи и PR", f'<h2><a href="/path">Путь к слиянию</a></h2><p>Можно сливать: {ready}, ещё в пути: {len(known) - ready}, без ответа скрипта: {len(asked) - len(known) + drafts}.</p><h2>Новое на GitHub</h2><ul>{news}</ul><p><a href="/news">Все новости</a></p>',
                            [village(v) for v in villages if v["houses"]],
                            f'<h2>Остальное</h2><p><a href="/open">Задачи, для которых ещё нет PR: {lone}</a></p>'
-                           '<p>Программам и curl: <a href="/now">/now</a> строками, <a href="/map">/map</a> в JSON.</p>', "/?from=", start)
+                           '<p>Программам и curl: <a href="/now">/now</a> и <a href="/merge">/merge</a> строками, <a href="/map">/map</a> в JSON.</p>', "/?from=", start)
 
     def village(self, id_, start=0):
         v = next((v for v in self.look() if v["id"] == id_), None)
@@ -150,10 +166,27 @@ class Yard:
             return None
         def house(h):
             places = "".join(f"<li>{e(p['for'])}: {PLACES[p['state']]}{', ' + e(p['who']) if p['who'] else ''}</li>" for p in h["places"] or [])
-            return (f"<h2>{link(h['url'], short(h['id']))} {e(h['name'])}</h2><p>{native(h).capitalize()}{after(h)}{live(h)}.{busy(h)}<br>{worked(h)}</p>"
+            return (f"<h2>{link(h['url'], short(h['id']))} {e(h['name'])}</h2><p>{native(h).capitalize()}{after(h)}{live(h)}.{busy(h)}<br>{worked(h)}</p>" + (way(h) if h["way"]["answer"] else "")
                     + (f"<h3>Какие ревью нужны для {e(short(h['id']))}</h3><ul>{places}</ul>" if places else ""))
         return self.fitted(v["name"], f'<p><a href="/">Вся верфь</a></p><p>{belongs(v)}{busy(v)}{"<br>" + worked(v) if v["bots"] else ""}</p>',
                            map(house, v["houses"]), "", f"/at?id={quote(id_)}&from=", start)
+
+    def ways(self):
+        """The pull requests of the repositories with the rule, the nearest to the merge first, and how many drafts nobody asked about."""
+        houses = [h for v in self.look() for h in v["houses"] if h["id"].partition("#")[0] in self.hub.plan.get("merge", [])]
+        asked = [h for h in houses if h["way"]["answer"] or h["native"] != "draft"]
+        asked.sort(key=lambda h: (("YES", "WAITING", "NO", None).index(h["way"]["answer"]), -sum(c["state"] == "clean" for c in h["way"]["checks"]), -int(h["id"].partition("#")[2])))
+        return asked, len(houses) - len(asked)
+
+    def path(self, start=0):
+        asked, drafts = self.ways()
+        def house(h):
+            return f"<h2>{link(h['url'], short(h['id']))} {e(h['name'])}</h2><p>{native(h).capitalize()}. Версия {h['head'][:8]}.{" Скрипт отвечал " + ago(h["way"]["at"]) + "." if h["way"]["at"] else ""}</p>{way(h)}"
+        answers, bad = self.merge.read()
+        said = "Ответов merge-ready ещё нет." if not answers and not bad else "" if not bad else f"Файлов с ответами, которые не читаются: {bad}."
+        return self.fitted("Путь к слиянию", '<p><a href="/">Вся верфь</a></p><p>PR готов, когда CI, Astra и dsh чистые на одной и той же версии. Новый код обесценивает прежние ревью. '
+                           f"Ответ даёт скрипт merge-ready, сливает Andy. {said}</p>", map(house, asked),
+                           f"<p>Черновиков без ответа скрипта: {drafts}.</p>", "/path?from=", start)
 
     def open(self, start=0):
         lines = [f"<li>{link(v['url'], short(v['id']))} {e(v['name'])}. {worked(v)}{busy(v)}</li>"
@@ -178,6 +211,19 @@ class Yard:
         shown, left = fit(lines, ROOM - 300)
         return "# pr, state, checks, issue or direction, missing reviews, at work now, title\n" + "".join(shown) + (f"# left out: {left}\n" if left else "")
 
+    def path_text(self):
+        """One line for each pull request on its way."""
+        asked, drafts = self.ways()
+        lines = []
+        for h in asked:
+            checks = {c["id"]: c["state"] for c in h["way"]["checks"]}
+            left = sum(sum((c["open"] or {}).values()) for c in h["way"]["checks"])
+            lines.append("\t".join([h["id"], h["way"]["answer"] or "-", h["way"]["why"], *(checks.get(c, "-") for c in CHECKS),
+                                    str(left), str(sum(c["waived"] for c in h["way"]["checks"])), h["head"][:8], h["name"]]) + "\n")
+        shown, left = fit(lines, ROOM - 300)
+        return (f"# pr, answer, why, {', '.join(CHECKS)}, findings, of them waived, head, title\n"
+                + "".join(shown) + (f"# left out: {left}\n" if left else "") + f"# drafts without an answer: {drafts}\n")
+
     def map(self, only=None):
         """The words of the engine of the town.  Without `only` just the villages, with it all of one village."""
         villages = self.look()
@@ -190,7 +236,7 @@ class Yard:
         if v is None:
             return None
         found["villages"] = [{k: v[k] for k in ("id", "kind", "name", "state", "native", "url")}]
-        houses = [{**{k: h[k] for k in ("id", "kind", "name", "state", "native", "url", "ci", "conflict", "why", "places", "live")}, "in": v["id"]} for h in v["houses"]]
+        houses = [{**{k: h[k] for k in ("id", "kind", "name", "state", "native", "url", "ci", "conflict", "why", "places", "live", "way")}, "in": v["id"]} for h in v["houses"]]
         homes = [(h["id"], h) for h in v["houses"]] + [(v["id"], v)]
         bots = [{"id": f"{b['name']}@{at}", "in": at, "kind": "bot", "name": b["name"], "state": "off", "native": ",".join(b["roles"]), "url": None} for at, h in homes for b in h["bots"]]
         bots += [{"id": f"{b['name']}@{at}", "in": at, "kind": "bot", "name": b["name"], "state": "works", "native": b["state"], "url": None} for at, h in homes for b in h["busy"]]
@@ -241,6 +287,10 @@ class Yard:
             found = self.open(first)
         elif path == "/news":
             found = self.news(first)
+        elif path == "/path":
+            found = self.path(first)
+        elif path == "/merge":
+            kind, found = "text/plain", self.path_text()
         elif path == "/now":
             kind, found = "text/plain", self.text()
         elif path == "/map":
@@ -272,6 +322,23 @@ def after(h):
     return f", ждёт {', '.join(map(short, h['after']))}" if h["after"] else ""
 
 
+def way(h):
+    """The checks of the rule in their order, then what the owner waived.  Words and not colours, for everybody who reads."""
+    w = h["way"]
+    def check(c):
+        said = CLEAN[c["state"]]
+        if c["open"] and any(c["open"].values()):
+            said += ": " + ", ".join(f"{LEVELS[k]} {n}" for k, n in c["open"].items() if n) + (f", из них снято {c['waived']}" if c["waived"] else "")
+        elif c["open"] is None and c["text"]:
+            said += f" ({c['text']})"
+        said += f", проверяли {c['head'][:8]}" if c["state"] == "old" else f", перенесено с {c['head'][:8]}, код не менялся" if c["carried"] else ""
+        return f"<li>{e(CHECKS.get(c['id'], c['id']))}: {e(said)}</li>"
+    waivers = "".join(f"<li>{e(CHECKS.get(x['from'], x['from']))}, {x['count']}: {e(x['why'])} ({e(x['by'])})</li>" for x in w["waivers"])
+    return (f"<p><strong>{ANSWERS[w['answer']].capitalize()}</strong>{': ' + WHYS[w['why']] if w['why'] in WHYS else ''}.</p>"
+            + (f"<ol>{''.join(map(check, w['checks']))}</ol>" if w["checks"] else "")
+            + (f"<h3>Снятые замечания в {e(short(h['id']))}</h3><ul>{waivers}</ul>" if waivers else ""))
+
+
 def belongs(v):
     if v["kind"] == "issue":
         return f"Задача на GitHub: {link(v['url'], short(v['id']))}, {'открыта' if v['native'] == 'open' else 'закрыта'}."
@@ -280,7 +347,7 @@ def belongs(v):
 
 def worked(v):
     if not v["bots"]:
-        return "Подписей ботов нет."
+        return "Подписей юнитов нет."
     return "Работали: " + ", ".join(f"{e(b['name'])} ({', '.join(ROLES[r] for r in b['roles'])}{', последнюю версию' if b['now'] else ''})" for b in v["bots"]) + "."
 
 
@@ -303,6 +370,9 @@ def main():
     p.add_argument("--folder", default=os.path.expanduser("~/.local/share/fu-yard"))
     p.add_argument("--plan", default=os.path.join(HERE, "plan.json"))
     p.add_argument("--desk", default="https://freeunit.andypost.dev/control/bot/town.json", help="where to read what the bots do now")
+    p.add_argument("--answers", metavar="DIR", help="answers of merge-ready, a file for each, else merge/ in the folder")
+    p.add_argument("--merge-ready", metavar="PROGRAM", help="tools/merge-ready of freeunit-harness: ask it after each round")
+    p.add_argument("--merge-git", metavar="CLONE", help="a clone of the repository for merge-ready --git; it fetches into it")
     p.add_argument("--hook", action="store_true", help="take events of a webhook at /hook")
     p.add_argument("--forward", action="append", default=[], metavar="OWNER/REPO", help="get the events of a repository through gh")
     args = p.parse_args()
@@ -312,7 +382,7 @@ def main():
         print("Из остальных репозиториев плана новости придут раз в 10 минут.", file=sys.stderr)
     if args.forward and shutil.which("gh") is None:
         sys.exit("Нужна программа gh с расширением: gh extension install cli/gh-webhook")
-    yard = Yard(args.folder, plan, args.desk, args.hook)
+    yard = Yard(args.folder, plan, args.desk, args.hook, answers=args.answers, tool=args.merge_ready, clone=args.merge_git)
     with make_server("127.0.0.1", args.port, yard, Server, Quiet) as server:
         if args.hook:
             print(f"Секрет веб-хука лежит в файле {yard.secret_file}")

@@ -38,8 +38,8 @@ from contextlib import closing
 
 DB = os.environ.get("CONTROL_BOT_DB", "/var/lib/control-bot/bots.db")      # letters and what goes with them
 # What is not in DB: NAME.db beside it, and its tables.  auth.db is who may enter; no
-# transaction spans it and another file.  desk.py attaches the other three to DB.
-FILES = {"auth": ("bots", "codes", "halts"), "tasks": ("takes",), "journal": ("moves",), "notes": ("notes", "stops", "asks")}
+# transaction spans it and another file.  desk.py attaches the other three to DB, and events.db.
+FILES = {"auth": ("bots", "codes", "halts"), "tasks": ("takes",), "journal": ("moves",), "notes": ("notes", "stops", "requests", "offers")}
 KINDS_OF_CONTRIBUTOR = ("agent", "person")
 STATE = os.environ.get("CONTROL_BOT_STATE", "/srv/freeunit-control/control/state.json")
 HOUR, DAY = 3600, 86400

@@ -36,6 +36,7 @@ MADE = re.compile(r"^co-authored-by:\s*(.+?)\s*<", re.I | re.M)
 POSTED = re.compile(r"^Posted-by:\s*(.+?)\s*(?:\(|$)", re.M)
 SPECIALTY = re.compile(r"^Review-as:\s*([\w-]+)", re.I | re.M)
 CODEX = re.compile(r"codex-review-state:v1 (\{.*?\}) *-->", re.S)
+GATE = re.compile(r"^Review-gate: ", re.M)          # of tools/merge-ready: such a pull request is on its way to the merge
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS answers (path TEXT PRIMARY KEY, stamp TEXT, etag TEXT, body TEXT);
 CREATE TABLE IF NOT EXISTS workers (item TEXT, name TEXT, role TEXT, head TEXT, PRIMARY KEY (item, name, role, head));
@@ -78,6 +79,7 @@ class Hub:
         self.fetch = fetch or self.ask
         self.token = "" if fetch else token()
         self.wake, self.busy = threading.Event(), threading.Lock()
+        self.after = lambda: None                   # called when a round has ended
         self.troubles = {}                          # what went wrong in the last round, by repository
         with closing(self.database()) as db:
             db.executescript(SCHEMA)
@@ -197,6 +199,7 @@ class Hub:
             with closing(self.database()) as db:
                 db.execute("INSERT OR REPLACE INTO answers VALUES ('picture', NULL, '', ?)", (json.dumps(picture, ensure_ascii=False),))
             self.picture = picture
+            self.after()
 
     def known(self, what, repo):
         """The open items of a repository from the answers that are kept."""
@@ -215,7 +218,8 @@ class Hub:
         now = None if self.token else stamp
         one = self.get(path, now)
         checks = self.get(f"repos/{repo}/commits/{head}/check-runs?per_page=100", now)["check_runs"]
-        ends = [c["conclusion"] for c in checks]
+        green = {c["name"] for c in checks if c["conclusion"] == "success"}        # a cancelled run that a newer one replaced says nothing
+        ends = [c["conclusion"] for c in checks if not (c["conclusion"] == "cancelled" and c["name"] in green)]
         rows = [(key, m, "made", "") for c in commits for m in MADE.findall(c["commit"]["message"]) if self.is_bot(m)]
         if author := self.bot_of({"user": p["user"]}):
             rows.append((key, author, "made", ""))
@@ -226,7 +230,9 @@ class Hub:
             if (m := SPECIALTY.search(r["body"] or "")) and (bot or r["author_association"] in TRUSTED):
                 places[m[1].lower()] = {"who": bot or "человек", "state": "old" if r["commit_id"] != head else
                                         "trouble" if r["state"] == "CHANGES_REQUESTED" else "done"}
+        gate = False
         for c in self.pages(f"repos/{repo}/issues/{n}/comments", stamp):
+            gate |= bool(GATE.search(c["body"] or "")) and c.get("author_association") in TRUSTED
             if bot := self.bot_of(c):
                 rows.append((key, bot, "comment", ""))
             if bot == "Codex" and (m := CODEX.search(c["body"])):
@@ -234,8 +240,8 @@ class Hub:
                 if review.get("status") == "completed":
                     rows.append((key, "Codex", "read", review.get("commit_sha") or ""))
         self.note(rows)
-        return {"files": files, "conflict": one.get("mergeable_state") == "dirty", "places": places,
-                "ci": "red" if any(e in ("failure", "timed_out", "startup_failure") for e in ends) else "wait" if None in ends else "green" if ends else "none"}
+        return {"files": files, "conflict": one.get("mergeable_state") == "dirty", "places": places, "gate": gate,
+                "ci": "red" if any(e not in ("success", "skipped", "neutral", None) for e in ends) else "wait" if None in ends else "green" if ends else "none"}
 
     # ---------- the picture ----------
 
@@ -286,7 +292,7 @@ class Hub:
             houses.append({"id": key, "in": there, "why": "stack" if up != key and there else why, "kind": "pr", "name": p["title"],
                            "state": "trouble" if trouble else "nodata" if d is None else "starts" if p["draft"] else "works",
                            "native": "draft" if p["draft"] else "open", "url": p["html_url"], "head": p["head"]["sha"],
-                           "ci": d and d["ci"], "conflict": d and d["conflict"], "places": places})
+                           "ci": d and d["ci"], "conflict": d and d["conflict"], "gate": bool(d and d["gate"]), "places": places})
             roads += [{"from": key, "to": to} for to in [parent.get(key), *self.plan["after"].get(key, [])] if to in pulls]
         return {"villages": list(villages.values()), "houses": houses, "roads": roads}
 
