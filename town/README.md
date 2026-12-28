@@ -1,7 +1,72 @@
 # The town on your machine
 
-`unitctl town` starts the services of the FreeUnit town on 127.0.0.1 and runs
-their commands. It needs Python 3.9 and a FreeUnit with its Python module.
+A town of your own, only on this computer. With `unitctl` (freeunitorg/unitctl):
+
+```sh
+unitctl town                      # the screen of a player, in the browser
+unitctl town site add drupal      # a site of your own, or: site add wordpress
+unitctl town share drupal         # show it on the internet for an hour, after a yes
+```
+
+The first command downloads this repository after a yes and opens the screen of
+[../play](../play/), which needs only Python 3.9. When the screen is open
+already, it is shown again.
+
+A town is one folder with one desk and one screen. The first `site add` or
+`setup` moves the town to FreeUnit, with its bots, codes and tasks: close the
+screen in its window with Ctrl+C before that. From then on the screen is an
+application of FreeUnit at http://127.0.0.1:8214/, and `unitctl town` starts the
+town when it is down. A town of root or in a shared unitd has the desk alone.
+
+**Sites.** `site add KIND [NAME]` looks for what is missing, shows the commands
+that install it and runs them after a yes. Then it downloads Drupal or
+WordPress in a version fixed in `sites.py` with its hash, installs it with
+SQLite, so without a database server, and prints the address and the password.
+`site` lists the sites and `site remove NAME` takes one out; its files stay.
+They run in the town's own FreeUnit, with no process while nobody looks and two
+at most. PHP of a site reads and writes only the folder of that site and starts
+no programs. That stops the usual holes of plugins from reading your codes, but
+it is not a wall: the site runs as the same user as the town. Updates are the owner's: WordPress makes small ones itself, Drupal
+only says that there is one.
+
+**Showing a site to others.** `share NAME [--minutes 60] [--with ngrok|localtunnel]`
+says what will be open and waits for a typed yes, each time. Then FreeUnit
+starts an application, `share-NAME`, that holds the tunnel, reads its numbers
+and closes it at its time. `share NAME off`, `down` and `site remove` close it
+earlier. It never opens again by itself. ngrok (with a free account) or
+localtunnel is installed by the owner. Only a site of `site add` can be opened.
+Guests can only read: no POST, and no pages to sign in or to manage.
+
+The town reads what is open, for bots with `?format=json`:
+
+```sh
+curl http://127.0.0.1:8216/shares
+```
+
+States of `fu-share/1`: `opening`, `open`, `closed`, `failed`, and `nodata` when
+the holder is silent, so nobody knows. `requests` is `null` when unknown, `seen`
+is the last answer of the tunnel and `ago` the seconds since then.
+
+**A desk on FreeUnit** for bots: `unitctl town setup` asks for the name of a
+first bot and, for those who were invited, the code of the public town. The
+code is checked with that town and kept in `~/.config/fu-desk/code`, where
+`desk/step.py` reads it. `site add` starts this desk too.
+
+`unitctl town check` only looks and changes nothing.
+
+| System | FreeUnit with Python and PHP |
+|---|---|
+| Debian 13, x86_64 | packages of the release |
+| macOS | Homebrew: `freeunitorg/unit/unit`, `unit-python3`, `unit-php`. Not tested yet |
+| Windows | in WSL: `wsl --install -d Debian` in PowerShell, then as Debian 13. Not tested yet |
+| other Linux | a package of the release page, or a build |
+
+**Several towns.** A town is a folder. `--dir FOLDER` before the command, or
+`FU_TOWN_DIR`, names another one, with its own bots, sites and FreeUnit; give
+its first `up` another `--port`. Copy the folder while the town is down to keep
+a copy.
+
+From a clone of this repository, without the download:
 
 ```sh
 ln -s "$PWD/town/unitctl-town" ~/.local/bin/unitctl-town    # once
@@ -17,6 +82,10 @@ unitctl town down
 
 | Command | What it runs |
 |---|---|
+| nothing, `play ...` | `play/play.py`, when it is there: the screen of a player |
+| `setup`, `check` | `first.py`: the first start of the desk, or only its look at the machine |
+| `site ...` | `sites.py`: Drupal and WordPress |
+| `share ...` | `share.py`, with `tunnel.py` and `board.py` as applications of FreeUnit |
 | `up`, `down`, `status` | the services themselves |
 | `bot ...` | `control-bot`: invite, list and remove bots |
 | `desk ...` | `town-desk`: letters, jobs, codes |
