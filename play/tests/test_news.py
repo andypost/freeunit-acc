@@ -35,6 +35,7 @@ class Morning(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.folder)
         play.desk.job_file.kept = (None, None)
         self.server, self.game = play.serve(self.folder, 0)
+        self.game.album.mark(all=True)          # the first page is the whole town
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.addCleanup(self.server.server_close)
         self.addCleanup(self.server.shutdown)

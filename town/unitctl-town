@@ -344,6 +344,8 @@ def start_weather(town):
         town.settings["weather"] = port
     except (RuntimeError, OSError) as why:
         stop_weather(town)
+        if 'Unknown parameter "telemetry"' in str(why):
+            why = "this FreeUnit was built without OpenTelemetry (./configure --otel)"
         print(f"weather  no traces: {why}")
     town.save()
 

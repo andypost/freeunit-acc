@@ -22,7 +22,8 @@ STYLE = ("body{font:17px/1.5 system-ui,sans-serif;max-width:42rem;margin:1.5rem 
          "input,select,textarea,button{font:inherit;max-width:100%;padding:.4rem .6rem}"
          "input:not([type=checkbox]),select,textarea{display:block;width:100%;box-sizing:border-box;margin:.2rem 0 .8rem}"
          "button{min-height:44px;margin:.3rem .5rem .3rem 0}pre{white-space:pre-wrap;border:1px solid #8886;padding:.6rem}"
-         "[role=status]{border-left:4px solid;padding:.2rem .8rem}"
+         "[role=status]{border-left:4px solid;padding:.2rem .8rem}[role=status]:empty{border:0;padding:0}"
+         "::file-selector-button{font:inherit;min-height:44px;margin-right:.6rem}"
          "#heard{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}")
 e = html.escape
 
@@ -219,6 +220,13 @@ def brain_title(b):
     return f"Бесплатная модель {b['service']}" if b["service"] else f"Модель через {b['name']}"
 
 
+def own_page(found):
+    """The page that the owner made, album.py."""
+    if found is None:
+        return '<p id="mine"><a href="/page">Сделать свою страничку или альбом</a>: без модели и интернета.</p>'
+    return f'<p id="mine">Ваша страничка: <a href="/page">{e(found["title"] or "без названия")}</a>. Фотографий: {len(found["photos"])}.</p>'
+
+
 def home(state, chosen="", brain="", command=False, notice="", form=None):
     """`form` is a task that was refused: it comes back, so that nothing has to be written twice."""
     form = form or {}
@@ -247,6 +255,7 @@ def home(state, chosen="", brain="", command=False, notice="", form=None):
     def body(feed):
         return f"""
 <div id="news"><p>{e(state["news"]["text"])} <a href="/news">Откуда эти новости</a></p></div>
+{own_page(state["page"])}
 <p id="line">На связи юнитов: {online}. Свободных заданий: {free}.{" " + e(state["over"]) if state["over"] else ""}</p>
 <p id="weather">{e(state["weather"]["text"]) if state["weather"] else ""}</p>
 <p>Чтобы посмотреть, как всё работает, нажмите «Позвать трёх ботов для примера».
@@ -409,6 +418,8 @@ def as_text(state):
     """Who is here and what they do, one line for each, and the last events, for curl and for a quick look."""
     lines = [f"{b['name']}: {doing(b)}\n" for b in state["bots"]] or ["Юнитов ещё нет.\n"]
     text = f"Мой город\nПапка: {state['folder']}\n{state['news']['text']}\n" + (state["over"] + "\n" if state["over"] else "") + "".join(fit(lines, ROOM // 3)[0])
+    if own := state["page"]:
+        text += f"\nСтраничка: «{own['title']}», фотографий: {len(own['photos'])}\n"
     if state["weather"]:
         text += "\n" + state["weather"]["text"] + "\n"
     if state["ops"] is not None:
@@ -425,7 +436,8 @@ def as_json(state):
         shown, left = fit((json.dumps(i, ensure_ascii=False) + ", " for i in items), room)
         return list(items)[:len(shown)], left
     found = {"format": "fu-play/1", "folder": state["folder"], "proposals": state["proposals"], "examples": state["examples"], "weather": state["weather"], "duels": state["duels"], "over": state["over"],
-             "news": {"text": state["news"]["text"], "more": "/news?format=json"}}
+             "news": {"text": state["news"]["text"], "more": "/news?format=json"},
+             "page": state["page"] and {"title": state["page"]["title"], "photos": len(state["page"]["photos"]), "more": "/page.json"}}
     for key, room in (("bots", BOTS_ROOM), ("tasks", TASKS_ROOM)):
         found[key], found[key + "_left_out"] = lines(state[key], room)
     if state["ops"] is not None:

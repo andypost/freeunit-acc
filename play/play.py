@@ -30,6 +30,8 @@ from wsgiref.simple_server import WSGIRequestHandler, WSGIServer, make_server
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[1:1] = [HERE, os.path.join(HERE, "..", "desk"), os.path.join(HERE, "..", "town")]
+import album  # noqa: E402
+import album_page  # noqa: E402
 import bot  # noqa: E402
 import bots  # noqa: E402
 import desk  # noqa: E402
@@ -125,6 +127,7 @@ class Game:
             self.new_round()
         self.duels = duel.Duels(self.folder, BRAINS, save, Refused)
         self.meter = meter.Meter(self.folder)
+        self.album = album.Album(self.folder)
 
     # ---------- what the player does ----------
 
@@ -349,6 +352,43 @@ class Game:
             desk.move(db, "accept" if good else "refuse", letter["name"], letter["task"], letter=number)
             db.execute("COMMIT")
 
+    def on_page(self, form):
+        """What the owner does with the own page.  Every button also brings the words of the page along."""
+        what, _, name = form.get("do", "save").partition(" ")
+        if what == "all":
+            self.album.mark(all=True)
+            return "/"
+        if what in ("example", "about", "new"):
+            self.album.start(what)
+            return "/page" + ("?said=new" if what == "new" else "")
+        if what not in ("save", "auto", "drop", "back", "forward", "later", "forget"):
+            return None
+        self.album.edit(form)
+        if what == "drop":
+            self.album.drop(name)
+        elif what in ("back", "forward"):
+            self.album.move(-1 if what == "back" else 1)
+        elif what == "forget":
+            self.album.forget()
+        elif what == "later":
+            self.album.mark(later=True)
+            return "/"
+        start = form.get("from", "0")
+        return "/page?" + urlencode({"from": start if start.isdigit() else 0, **({"said": what} if what in album_page.SAID else {})})
+
+    def simple(self):
+        """Whether the first page is only the house: nobody but Ada was here, there are no sites, and the owner did not ask for more."""
+        if self.album.whole_town() or desk.job_file()["bots"] or watch.there(self.folder):
+            return False
+        with closing(desk.database()) as db:
+            busy = db.execute("SELECT 1 FROM moves LIMIT 1").fetchone()
+            db.execute("COMMIT")
+        return busy is None
+
+    def own_page(self, start=0, notice="", form=None):
+        found = self.album.now()
+        return album_page.edit(found, start, notice, form, self.simple()) if found else album_page.start(notice, self.simple())
+
     # ---------- what the player sees ----------
 
     def news(self, opened=False, asked=False):
@@ -399,7 +439,7 @@ class Game:
                 "duels": self.duels.waiting(), "ops": self.pulse.now(), "weather": weather.look(self.folder), "sites": desk.events.read(source="sites")["events"][::-1], "moves": moves[:SHOWN], "more": len(moves) > SHOWN, "examples": any(map(self.runs, EXAMPLES)),
                 "local": {b["name"] for b in found if os.path.exists(os.path.join(self.codes, b["name"]))},   # for the page only
                 "brains": [{"name": n, "run": run, "here": self.brain_here(n), "service": think.SERVICES.get(n, {}).get("title", "")} for n, run in BRAINS.items()],
-                "python": sys.version.split()[0], "news": self.news(opened)}
+                "python": sys.version.split()[0], "news": self.news(opened), "page": self.album.now()}
 
     def measured(self, n, as_json):
         """The page of all measurements, or of one row over time."""
@@ -415,6 +455,12 @@ class Game:
 
     def act(self, path, form):
         """Do what the form says and return the address to go to, or None."""
+        if path == "/page":
+            try:
+                return self.on_page(form)
+            except album.Refused as why:
+                raise Refused(str(why)) from None
+        self.album.mark(all=True)                   # who does anything else is past the first evening
         if path.startswith("/duel"):
             return self.duels.post(path, form)
         if path == "/bots":
@@ -538,16 +584,31 @@ class Game:
                 form = {}
                 try:
                     size = int(environ.get("CONTENT_LENGTH") or 0)
+                    if path == "/page/photo":
+                        kind = "text/plain"
+                        try:
+                            if not 0 < size <= album.PHOTO_BYTES:
+                                raise album.Refused("Фотография слишком большая.")
+                            self.album.add(environ["wsgi.input"].read(size))
+                            text = "Добавлено.\n"
+                        except album.Refused as why:
+                            status, text = "422 Unprocessable Content", f"{why}\n"
+                        return self.answer(start_response, status, text, kind, more)
                     if not 0 <= size <= BODY_MAX:
                         raise Refused("Слишком длинный текст.")
-                    form = {k: v[0] for k, v in parse_qs(environ["wsgi.input"].read(size).decode(), max_num_fields=8).items()}
+                    # An empty field of the own page is a word that was taken out.
+                    own = path == "/page"
+                    form = {k: v[0] for k, v in parse_qs(environ["wsgi.input"].read(size).decode(), keep_blank_values=own,
+                                                         max_num_fields=album.PHOTOS + 8 if own else 8).items()}
                     if to := self.act(path, form):
                         status, text, more = "303 See Other", "", [("Location", to)]
                 except ValueError:
                     status, text = "400 Bad Request", screen.page("Не вышло", "<p>Не получилось прочитать форму.</p>")
                 except Refused as why:
                     status, notice = "422 Unprocessable Content", str(why)[:300]
-                    if path.startswith("/duel"):
+                    if path == "/page":
+                        text = self.own_page(int(form["from"]) if re.fullmatch("[0-9]{1,3}", form.get("from", "")) else 0, notice, form)
+                    elif path.startswith("/duel"):
                         text = self.duels.sorry(path, form, notice)
                     elif path == "/hall/choose" and hall.ID.fullmatch(form.get("id", "")):
                         text = self.hall_view("/hall/" + form["id"][5:], notice=notice, form=form)
@@ -561,6 +622,17 @@ class Game:
                         text = self.model(form.get("service"), notice, form.get("name", ""))
                     else:
                         text = screen.home(self.state(), notice=notice, form=form)
+        elif method == "GET" and path == "/" and self.simple():
+            text = album_page.home(found) if (found := self.album.now()) else album_page.start()
+        elif method == "GET" and path == "/page":
+            text = self.own_page(number("from", 0), album_page.SAID.get(query.get("said"), ""))
+        elif method == "GET" and path == "/page.json":
+            text, kind = album_page.as_json(self.album.now(), number("from", 0)), "application/json"
+        elif method == "GET" and path == "/page.html":
+            text = self.album.alone()
+            more = [("Content-Disposition", 'attachment; filename="page.html"')] if text else []
+        elif method == "GET" and (found := re.fullmatch(r"/page/photo/([0-9a-f]{16})", path)):
+            text, kind = self.album.photo(found[1]), "image/jpeg"
         elif method == "GET" and path == "/":
             text = screen.home(self.state(number("before", 0), opened), query.get("bot", ""), query.get("brain", ""), query.get("how") == "terminal")
         elif method == "GET" and path == "/model":
@@ -581,8 +653,8 @@ class Game:
             as_json = query.get("format") == "json"
             text = self.measured(number("id", 0) if "id" in query else None, as_json)
             kind = "application/json" if as_json and text else kind
-        elif method == "GET" and path == "/play.js":
-            with open(os.path.join(HERE, "play.js"), encoding="utf-8") as f:
+        elif method == "GET" and path in ("/play.js", "/album.js"):
+            with open(os.path.join(HERE, path[1:]), encoding="utf-8") as f:
                 text, kind = f.read(), "text/javascript"
         elif method == "GET" and re.fullmatch(r"/hall(\.txt|\.json|/[1-9][0-9]{0,8})?", path):
             text = self.hall_view(path, number("from", 0))
@@ -594,12 +666,15 @@ class Game:
         elif method == "GET" and path.startswith("/duel"):
             text, kind = self.duels.get(path, query) or (None, kind)
         if text is None:
-            status, text = "404 Not Found", screen.page("Такой страницы нет", '<p><a href="/">В город</a></p>')
-        body = text.encode()
-        start_response(status, [("Content-Type", kind + "; charset=utf-8"), ("Content-Length", str(len(body))), ("Cache-Control", "no-store"),
+            status, text, kind = "404 Not Found", screen.page("Такой страницы нет", '<p><a href="/">В город</a></p>'), "text/html"
+        return self.answer(start_response, status, text, kind, more)
+
+    def answer(self, start_response, status, text, kind, more):
+        body = text if isinstance(text, bytes) else text.encode()
+        start_response(status, [("Content-Type", kind if isinstance(text, bytes) else kind + "; charset=utf-8"), ("Content-Length", str(len(body))), ("Cache-Control", "no-store"),
                                 ("X-Content-Type-Options", "nosniff"), ("Referrer-Policy", "same-origin"),
                                 ("Content-Security-Policy", "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'unsafe-inline'; "
-                                                            "img-src data:; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"), *more])
+                                                            "img-src 'self' data:; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"), *more])
         return [body]
 
     def desk(self, environ, start_response):

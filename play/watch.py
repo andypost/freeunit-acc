@@ -26,18 +26,19 @@ def ask(port, path):
         connection.close()
 
 
-def sites(folder, took=None):
-    """The state of every site in the town.json of this folder.  A town without FreeUnit has none.
-
-    took gets the microseconds that a good first answer needed.
-    """
+def there(folder):
+    """The sites in the town.json of this folder, without asking them.  A town without FreeUnit has none."""
     try:
         with open(os.path.join(folder, "town.json"), encoding="utf-8") as f:
-            there = json.load(f).get("sites", {})
+            return json.load(f).get("sites", {})
     except FileNotFoundError:
         return {}
+
+
+def sites(folder, took=None):
+    """The state of every site.  took gets the microseconds that a good first answer needed."""
     found = {}
-    for name, site in there.items():
+    for name, site in there(folder).items():
         path = PAGES.get(site["kind"], "/")
         begin = time.monotonic()
         found[name] = ask(site["port"], path)

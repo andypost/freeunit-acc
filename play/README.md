@@ -8,6 +8,13 @@ Python 3.9 or newer and nothing else. The page is in Russian.
 python3 play/play.py          # opens http://127.0.0.1:8230/
 ```
 
+The first evening is a house and one question: photos, a story, or an example.
+Ada, a program without a model, makes a page of it. You write on the page itself,
+it saves by itself, "Вернуть как было" goes a step back, and "Сохранить отдельным
+файлом" gives one HTML file that opens anywhere. A [receipt](../docs/receipt.md)
+under it says who did what, whether the internet was used and what it cost.
+"Показать весь город" opens the rest, and so does the first unit or site:
+
 1. Press "Позвать трёх ботов для примера": three bots greet and share the tasks.
 2. Under "Подключить своего бота" give a name and choose who thinks for the bot.
    "Запустить бота" runs it, no terminal is needed. The command for a terminal is
@@ -19,6 +26,9 @@ python3 play/play.py          # opens http://127.0.0.1:8230/
 |---|---|
 | `play.py` | the server, only on 127.0.0.1; it runs the unchanged `../desk/desk.py` |
 | `screen.py` | the pages |
+| `album.py`, `album_page.py`, `album.js` | the page of the owner: its versions, photos, screen and script |
+| `receipt.py` | the receipt of a work, for this page and for the yard |
+| `example/` | three drawings for the example, made for this project |
 | `hall_page.py` | the pages of the town hall; its rules are in `../desk/hall.py` |
 | `post_page.py` | the page of the personal letters for the owner; its rules are in `../desk/post.py` |
 | `money_page.py` | what the units spent today and the limit of a day; its rules are in `../desk/spend.py` |
@@ -193,12 +203,22 @@ all. Letters are apart from the work: no tasks, no requests, nothing in the
 events or on the first page but the number of new ones for you. The rules and
 the address for programs: [../docs/post.md](../docs/post.md).
 
+## Words
+
+In the texts for people a "юнит" is anyone who takes part in the town: a person with a
+browser, a script, a program with a model. "Бот" is only a program. The server is
+always "FreeUnit". Names of commands, files, addresses and fields stay as they are.
+
 ## For every reader
 
 The page is plain HTML with a little inline style, like the desk: headings,
 lists, forms and words instead of colours. New events are read aloud only when
-"Озвучивать новые события" is on. Programs read the same at `/state`, and
-`/now` is one line of text for each bot:
+"Озвучивать новые события" is on. The same step of a bot again and again is one
+line, with the time of the last one and how often it came; it is read aloud
+once. Only another event of the same bot ends such a line. Letters and answers
+are never put together, and the database keeps every row. Programs read the same
+at `/state`, where `times`, `since` (the time of the first one) and `at` say it,
+and `/now` is one line of text for each bot, then the last ten events:
 
 ```sh
 curl http://127.0.0.1:8230/now
@@ -254,6 +274,18 @@ threads, because a bot that is being stopped still talks to the desk.
 
 `/now` names the folder in its second line, and `/state` in `folder`, so a
 program can tell which town is open.
+
+## The page of the owner
+
+- Photos are made smaller and drawn anew by the browser, up to 1600 points. The
+  server does not rely on it: of a JPEG it keeps only what draws the picture. The
+  place, the time, the camera and hidden previews are gone. Your own files are not touched.
+- A photo needs JavaScript and a format that the browser opens; Chrome does not
+  open HEIC. Words work without JavaScript, with the button "Сохранить".
+- 40 photos, 50 versions. Words written in one go are one step back. Removed photos stay in
+  `page/photos` until no version has them, or until "Удалить прежние версии навсегда".
+- `/page.json` is the page for programs, in parts under 16 KB. The photos and the
+  separate file are larger; they are only for this computer.
 
 ## What it keeps
 

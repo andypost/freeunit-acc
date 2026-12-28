@@ -56,12 +56,14 @@ STEPS = {
     "install": "Команда unitctl town: вопрос и загрузка",
     "screen": "Экран игрока запустился и открыл браузер",
     "open": "Первая страница видна в браузере",
+    "album": "Альбом из примера: новое название сохранилось само, прежнее вернулось",
+    "whole": "Кнопка «Показать весь город»",
     "examples": "Кнопка «Позвать трёх ботов»: три бота сказали «Привет, мир!»",
     "hello": "Свой бот запущен со страницы и сказал «Привет, мир!»",
     "close": "Ctrl+C закрыл город и не оставил процессов",
 }
 AFTER = "Город переехал в FreeUnit (unitctl town up), боты игрока и терминала на одном экране"
-PAGES = {"open": "первая страница", "examples": "три бота", "hello": "свой бот"}
+PAGES = {"open": "первая страница", "album": "альбом", "whole": "весь город", "examples": "три бота", "hello": "свой бот"}
 ROLES = "button|link|textbox|combobox|checkbox"
 
 
@@ -93,7 +95,7 @@ class Source:
         self.git("fetch", "-q", "--prune", "origin")
 
     def git(self, *words):
-        return tool("git", "-c", "user.name=night", "-c", "user.email=night@localhost", *words, cwd=self.folder)
+        return tool("git", "-c", "user.name=night", "-c", "user.email=night@localhost", "-c", "commit.gpgsign=false", *words, cwd=self.folder)
 
     def has(self, branch):
         return bool(self.git("branch", "-r", "--list", f"origin/{branch}"))
@@ -103,7 +105,7 @@ class Source:
         place = f"{self.folder}-{name}"
         if not os.path.isdir(place):
             self.git("worktree", "add", "-q", "--detach", "--force", place, f"origin/{base}")
-        git = lambda *words: tool("git", "-c", "user.name=night", "-c", "user.email=night@localhost", *words, cwd=place)  # noqa: E731
+        git = lambda *words: tool("git", "-c", "user.name=night", "-c", "user.email=night@localhost", "-c", "commit.gpgsign=false", *words, cwd=place)  # noqa: E731
         git("checkout", "-q", "--force", "--detach", f"origin/{base}")
         made = [f"{base} {git('rev-parse', '--short', 'HEAD')}"]
         for draft in drafts:

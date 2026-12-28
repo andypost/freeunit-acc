@@ -13,6 +13,8 @@ Python 3.9 or later, nothing to install. No answer is over 16 KB.
 |---|---|
 | `/`, `/at?id=…` | everything; one issue or direction in detail |
 | `/path`, `/merge` | the way of each pull request to the merge, as a page and as lines for `curl` |
+| `/road`, `/milestone` | the road to a milestone of the plan, as a page and as lines for `curl`; `?id=OWNER/REPO/milestone/N` for another than the first |
+| `/receipt?id=…` | who made a merged pull request of the milestone and what changed; `&format=json` gives `fu-receipt/1`, see [docs/receipt.md](../docs/receipt.md) |
 | `/open` | open issues that have no pull request |
 | `/news` | what happened, newest first |
 | `/now` | one line for each pull request, for `curl` |
@@ -20,14 +22,38 @@ Python 3.9 or later, nothing to install. No answer is over 16 KB.
 
 ## What belongs together
 
-The first of these that says something:
+A pull request may belong to several issues, and then it is shown with each of them:
 
 1. `plan.json`, `directions`: a title, its pull requests, and an `issue` or `null`.
-2. The text of the pull request: `Closes #5`, `Fixes o/r#5`, `Part of #5`, `Refs #5`.
-3. The pull request below it in a stack.
+2. The text of the pull request: `Closes #5`, `Fixes o/r#5, #6 and #7`, `Part of #5`, `Refs #5`, or the
+   address of the issue in place of its number.
+3. If neither says anything, the same as the pull request below it in a stack.
+
+In `/map?in=…` a house has `also`: the other places where it stands.
 
 A pull request waits for the one whose branch is its base, and for those in
 `after` of the plan.
+
+## The road to a milestone
+
+`milestones` of the plan names milestones that exist on GitHub, as `OWNER/REPO/milestone/N` of
+a repository in `repos`; the yard makes none. An issue is a yard at the road, a pull request is a house in it:
+
+| House | `/milestone` | Pull request |
+|---|---|---|
+| empty plot | `plot` | an open issue that no pull request names |
+| frame | `frame` | a draft |
+| walls | `walls` | open |
+| roof | `roof` | `merge-ready` says YES for this head; new code takes the roof off |
+| light in the windows | `light` | merged |
+| none | `gone` | closed without a merge |
+
+A pull request without an issue of the milestone is listed apart, the finished ones on a page of their own.
+An open one that names an issue of the milestone but is not in the milestone itself is shown and
+marked, and the sums do not count it: they are those of GitHub.
+
+A receipt is read from GitHub when somebody opens it, and then kept. Its units and models are those that the
+commits name in `Co-Authored-By`; the internet and the cost are unknown there. Without a signature there is no receipt.
 
 ## Bots
 

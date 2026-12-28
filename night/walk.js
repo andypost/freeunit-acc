@@ -18,6 +18,7 @@ const result = { steps: [], pages: [], sizes: {}, errors: [] };
   const reading = [];
   page.on('response', r => reading.push(r.body().then(body => {
     const where = new URL(r.url()).pathname;
+    if (where.startsWith('/page/photo/')) return;       // a photo is larger, and it never leaves this computer
     result.sizes[where] = Math.max(result.sizes[where] || 0, body.length);
   }, () => { /* a redirect has no body, and a page that was left gives none */ })));
   page.on('pageerror', e => result.errors.push(String(e.message)));
@@ -65,8 +66,26 @@ const result = { steps: [], pages: [], sizes: {}, errors: [] };
   await step('open', async () => {
     await page.goto(url);
     await page.getByRole('heading', { level: 1 }).waitFor();
-    await page.getByRole('button', { name: 'Позвать трёх ботов для примера' }).waitFor();
+    await page.getByRole('button', { name: 'Попробовать на примере' }).waitFor();
     await keep('open');
+  }) &&
+  await step('album', async () => {
+    await press('Попробовать на примере');
+    const title = page.getByLabel('Название, оно же на вашем доме');
+    await title.fill('Альбом ночной смены');
+    await page.getByText('Всё сохранено.').waitFor();
+    await page.reload();
+    if (await title.inputValue() !== 'Альбом ночной смены') throw new Error('название не сохранилось');
+    await press('Вернуть как было');
+    await page.getByText('Вернули как было.').waitFor();
+    if (await title.inputValue() !== 'Мой альбом: пример') throw new Error('прежнее название не вернулось');
+    await keep('album');
+  }) &&
+  await step('whole', async () => {
+    await page.goto(url);
+    await press('Показать весь город');
+    await page.getByRole('button', { name: 'Позвать трёх ботов для примера' }).waitFor();
+    await keep('whole');
   }) &&
   await step('examples', async () => {
     await press('Позвать трёх ботов для примера');

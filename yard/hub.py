@@ -28,11 +28,14 @@ EVENTS = ("issues", "issue_comment", "pull_request", "pull_request_review", "pul
 ACTIONS = ("opened", "created", "submitted", "started", "closed", "merged", "reopened", "edited", "updated", "synchronize", "ready_for_review", "converted_to_draft")
 LOOK, ROUND = 60, 600                   # seconds between two looks for news, and between two full rounds
 NEWS_KEPT = 500
+FILES_SHOWN = 10                        # of a finished pull request, in its receipt
 TRUSTED = ("OWNER", "MEMBER", "COLLABORATOR")
 LOGINS = {"chatgpt-codex-connector": "Codex"}
-LINK = re.compile(r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?|part of|refs?|часть)\b:?\s+([\w.-]+/[\w.-]+)?#(\d+)", re.I)
+ISSUE = r"(?:https://github\.com/([\w.-]+/[\w.-]+)/issues/|([\w.-]+/[\w.-]+)?#)(\d+)"
+NAMED = re.compile(ISSUE, re.I)
+LINK = re.compile(rf"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?|part of|refs?|часть)\b:?\s+({ISSUE}(?:(?:\s*,|\s+(?:and|и|&))+\s*{ISSUE})*)", re.I)
 CODE = re.compile(r"```.*?```|`[^`\n]*`", re.S)       # an example in a text is not a link
-MADE = re.compile(r"^co-authored-by:\s*(.+?)\s*<", re.I | re.M)
+MADE = re.compile(r"^co-authored-by:[ \t]*([^<\n]+?)[ \t]*(?:<|$)", re.I | re.M)        # Codex signs without an address
 POSTED = re.compile(r"^Posted-by:\s*(.+?)\s*(?:\(|$)", re.M)
 SPECIALTY = re.compile(r"^Review-as:\s*([\w-]+)", re.I | re.M)
 CODEX = re.compile(r"codex-review-state:v1 (\{.*?\}) *-->", re.S)
@@ -64,6 +67,12 @@ def signed(secret, body, signature):
     return hmac.compare_digest(right.encode(), signature.encode())
 
 
+def links(text, repo):
+    """The issues that the text of a pull request names, in their order: "Closes #1", "Fixes #1, #2 and o/r#3", or the address of an issue."""
+    found = [f"{n[1] or n[2] or repo}#{n[3]}" for m in LINK.finditer(CODE.sub("", text or "")) for n in NAMED.finditer(m[1])]
+    return list(dict.fromkeys(found))
+
+
 def seconds(text):
     """The time of GitHub as a number, now if there is none."""
     try:
@@ -84,7 +93,7 @@ class Hub:
         with closing(self.database()) as db:
             db.executescript(SCHEMA)
             row = db.execute("SELECT body, etag FROM answers WHERE path = 'picture'").fetchone()
-        self.picture = json.loads(row["body"]) if row else {"at": None, "villages": [], "houses": [], "roads": []}
+        self.picture = json.loads(row["body"]) if row else {"at": None, "villages": [], "houses": [], "roads": [], "milestones": []}
 
     def database(self):
         db = sqlite3.connect(self.db_file, timeout=10, isolation_level=None)
@@ -160,7 +169,7 @@ class Hub:
 
     def round(self):
         with self.busy:
-            troubles, issues, pulls, details = {}, {}, {}, {}
+            troubles, issues, pulls, details, stones = {}, {}, {}, {}, {}
             for repo in self.repos:
                 try:
                     if self.get(f"repos/{repo}")["private"]:
@@ -171,6 +180,9 @@ class Hub:
                             issues[f"{repo}#{i['number']}"] = i
                     for p in self.pages(f"repos/{repo}/pulls?state=open"):
                         pulls[f"{repo}#{p['number']}"] = p
+                    for m in self.milestones(repo):
+                        path = f"repos/{repo}/milestones/{m.rpartition('/')[2]}"
+                        stones[m] = {**self.get(path), "items": self.pages(f"repos/{repo}/issues?milestone={m.rpartition('/')[2]}&state=all")}
                     self.note([(f"{repo}#{c['issue_url'].rpartition('/')[2]}", bot, "comment", "")
                                for c in self.get(f"repos/{repo}/issues/comments?sort=updated&direction=desc&per_page=100") if (bot := self.bot_of(c))])
                 except Limit:
@@ -193,13 +205,21 @@ class Hub:
             with ThreadPoolExecutor(6) as pool:
                 list(pool.map(read, pulls))
             self.troubles = troubles
-            picture = self.draw(issues, pulls, details)
+            picture = self.draw(issues, pulls, details, stones)
+            hidden = [r for r, t in troubles.items() if "закрытый" in t]
+            last = {m["id"]: m for m in self.picture.get("milestones", []) if m["id"].partition("/milestone/")[0] not in hidden}
+            now = {**last, **{m["id"]: m for m in picture["milestones"]}}
+            picture["milestones"] = [now[m] for m in self.plan.get("milestones", []) if m in now]
             # The time is that of the last round in which something was read.
             picture["at"] = self.picture["at"] if len(troubles) == len(self.repos) else int(time.time())
             with closing(self.database()) as db:
                 db.execute("INSERT OR REPLACE INTO answers VALUES ('picture', NULL, '', ?)", (json.dumps(picture, ensure_ascii=False),))
             self.picture = picture
             self.after()
+
+    def milestones(self, repo):
+        """The milestones of the plan that are in this repository, as OWNER/REPO/milestone/N."""
+        return [m for m in self.plan.get("milestones", []) if m.startswith(repo + "/milestone/")]
 
     def known(self, what, repo):
         """The open items of a repository from the answers that are kept."""
@@ -243,6 +263,21 @@ class Hub:
         return {"files": files, "conflict": one.get("mergeable_state") == "dirty", "places": places, "gate": gate,
                 "ci": "red" if any(e not in ("success", "skipped", "neutral", None) for e in ends) else "wait" if None in ends else "green" if ends else "none"}
 
+    def finished(self, key):
+        """What GitHub knows of a merged pull request: itself, its first files, and the units that signed it as (name, kind, model).
+
+        It is read once, when somebody asks for the receipt: a merged pull request does not change any more."""
+        repo, _, n = key.partition("#")
+        path = f"repos/{repo}/pulls/{n}"
+        p, files, commits = self.get(path, "merged"), self.get(f"{path}/files?per_page={FILES_SHOWN}", "merged"), self.get(path + "/commits?per_page=100", "merged")
+        units = []
+        for name in [m for c in commits for m in MADE.findall(c["commit"]["message"]) if self.is_bot(m)]:
+            name = name.partition("(")[0].strip()       # "Claude Opus 5.6 (claude 2.1)": a number says that it is a model
+            units.append((name.split()[0], "agent", name if re.search(r"\d", name) else None))
+        if not units and (author := self.bot_of({"user": p["user"]})):
+            units.append((author, "agent", None) if self.is_bot(author) else (author, "script", ""))
+        return p, files, list(dict.fromkeys(units))
+
     # ---------- the picture ----------
 
     def needed(self, files):
@@ -262,20 +297,22 @@ class Hub:
             issues[key] = found
         return issues.get(key)
 
-    def draw(self, issues, pulls, details):
-        """Villages are issues and directions of the plan, houses are pull requests, a road says who waits for whom."""
+    def draw(self, issues, pulls, details, stones):
+        """Villages are issues and directions of the plan, houses are pull requests, a road says who waits for whom.
+
+        A house may stand in several villages: `homes` has them all, first those of the plan, then those of its text."""
         villages, homes, roads = {}, {}, []
         heads = {(k.partition("#")[0], p["head"]["ref"]): k for k, p in pulls.items() if (p["head"]["repo"] or {}).get("full_name") == k.partition("#")[0]}
         parent = {k: up for k, p in pulls.items() if (up := heads.get((k.partition("#")[0], p["base"]["ref"]))) and up != k}
         for d in self.plan["directions"]:
             there = d["issue"] or d["id"]
             villages[there] = {"id": there, "kind": "direction", "name": d["title"], "state": "works", "native": "plan", "url": None}
-            homes.update({k: (there, "plan") for k in d["prs"]})
+            for k in d["prs"]:
+                homes.setdefault(k, {}).setdefault(there, "plan")
         for key, p in pulls.items():
-            for m in LINK.finditer(CODE.sub("", p["body"] or "")):
-                target = f"{m[1] or key.partition('#')[0]}#{m[2]}"
+            for target in links(p["body"], key.partition("#")[0]):
                 if self.issue(target, issues):
-                    homes.setdefault(key, (target, "text"))
+                    homes.setdefault(key, {}).setdefault(target, "text")
         for key, i in issues.items():
             villages[key] = {"id": key, "kind": "issue", "name": villages[key]["name"] if key in villages else i["title"],
                              "state": "works" if i["state"] == "open" else "off", "native": i["state"], "url": i["html_url"]}
@@ -285,16 +322,38 @@ class Hub:
             while up not in homes and up in parent and up not in seen:      # a stacked pull request lives where its parent does
                 seen.add(up)
                 up = parent[up]
-            there, why = homes.get(up, (None, None))
+            mine = [{"in": there, "why": "stack" if up != key else why} for there, why in homes.get(up, {}).items()]
             d = details.get(key)
             trouble = d and (d["ci"] == "red" or d["conflict"])
             places = d and [{"id": r["id"], "for": r["title"], "who": None, "state": "empty", **d["places"].get(r["id"], {})} for r in self.needed(d["files"])]
-            houses.append({"id": key, "in": there, "why": "stack" if up != key and there else why, "kind": "pr", "name": p["title"],
+            houses.append({"id": key, "homes": mine, "kind": "pr", "name": p["title"],
                            "state": "trouble" if trouble else "nodata" if d is None else "starts" if p["draft"] else "works",
                            "native": "draft" if p["draft"] else "open", "url": p["html_url"], "head": p["head"]["sha"],
                            "ci": d and d["ci"], "conflict": d and d["conflict"], "gate": bool(d and d["gate"]), "places": places})
             roads += [{"from": key, "to": to} for to in [parent.get(key), *self.plan["after"].get(key, [])] if to in pulls]
-        return {"villages": list(villages.values()), "houses": houses, "roads": roads}
+        return {"villages": list(villages.values()), "houses": houses, "roads": roads,
+                "milestones": [self.stone(id_, m, issues, houses) for id_, m in stones.items()]}
+
+    def stone(self, id_, m, issues, houses):
+        """A milestone with its issues and its pull requests, also the closed ones.
+
+        An open pull request that names an issue of the milestone belongs to it too, but is marked: GitHub does not count it."""
+        repo, known = id_.partition("/milestone/")[0], dict(issues)          # a copy: a closed issue of a milestone is no village
+        mine = {f"{repo}#{i['number']}": i for i in m["items"]}
+        known.update({k: i for k, i in mine.items() if "pull_request" not in i})
+        homes = {h["id"]: [x["in"] for x in h["homes"] if "#" in x["in"]] for h in houses}
+        prs = []
+        for key, i in mine.items():
+            if "pull_request" in i:
+                native = "merged" if i["pull_request"].get("merged_at") else "closed" if i["state"] == "closed" else "draft" if i.get("draft") else "open"
+                named = homes[key] if key in homes else [t for t in links(i["body"], repo) if self.issue(t, known)]
+                prs.append({"id": key, "name": i["title"], "native": native, "url": i["html_url"], "issues": named, "counted": True})
+        there = {k: i for k, i in mine.items() if "pull_request" not in i}
+        prs += [{**{k: h[k] for k in ("id", "name", "native", "url")}, "issues": homes[h["id"]], "counted": False}
+                for h in houses if h["id"] not in mine and any(k in there for k in homes[h["id"]])]
+        return {"id": id_, "name": m["title"], "native": m["state"], "url": m["html_url"], "due": (m.get("due_on") or "")[:10] or None,
+                "issues": [{"id": k, "name": i["title"], "native": "dropped" if i.get("state_reason") in ("not_planned", "duplicate") else i["state"], "url": i["html_url"]}
+                           for k, i in there.items()], "prs": prs}
 
     def workers(self):
         """{item: {name: {"roles": ..., "now": has it read the present state}}}"""
