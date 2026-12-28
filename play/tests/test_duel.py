@@ -62,8 +62,8 @@ class Duel(unittest.TestCase):
         self.addCleanup(lambda: self.game.duels.close())
         self.one, self.two = "deepseek/deepseek-v4.1-flash", "openai/gpt-oss-120b"
 
-    def fight(self, title="Девиз", first=None, second=None):
-        status, _ = self.call("/duels", {"title": title, "do": "Кратко.", "first": first or self.one, "second": second or self.two})
+    def fight(self, title="Девиз", first=None, second=None, **more):
+        status, _ = self.call("/duels", {"title": title, "do": "Кратко.", "first": first or self.one, "second": second or self.two, **more})
         self.assertEqual(status, 303)
         end = time.time() + 20
         while (d := self.duels()[0])["state"] == "running" and time.time() < end:
@@ -119,11 +119,64 @@ class Duel(unittest.TestCase):
 
     def test_a_duel_without_two_answers_counts_for_nobody(self):
         self.assertEqual(self.call("/duels/models", {"model": "openrouter/x/broken"})[0], 303)
-        d = self.fight(second="openrouter/x/broken")
+        d = self.fight(second="openrouter/x/broken", unknown=1)
         self.assertEqual(d["state"], "failed")
         self.assertIn("нет такой модели", self.call("/duel/1")[1])
         self.assertEqual(self.call("/duel/1", {"choice": "1"})[0], 422)
         self.assertEqual(self.reputation()[0], {})
+
+    def today(self):
+        return json.loads(self.call("/duels?format=json")[1])["today"]
+
+    def test_what_the_duels_of_today_cost(self):
+        self.assertEqual(self.today(), {"spent": 0, "unknown": 0, "limit": 200_000})
+        self.assertIn("Сегодня дуэли потратили: 0. Их дневной предел: 20 центов.", self.call("/duels")[1])
+        self.fight()
+        self.fight("ТИХО")
+        self.assertEqual(self.duels()[0]["state"], "failed")
+        self.assertEqual(self.today()["spent"], 800, "an empty answer costs too")
+        self.assertIn("Сегодня дуэли потратили: 0,08 цента.", self.call("/duels")[1])
+        with play.duel.closing(play.duel.database()) as db:
+            db.execute("UPDATE duels SET time = time - 86400 WHERE id = 1")
+            db.execute("UPDATE answers SET cost = NULL WHERE duel = 2 AND place = 1")
+            db.execute("COMMIT")
+        self.assertEqual(self.today(), {"spent": 200, "unknown": 1, "limit": 200_000})
+        self.assertIn("программа не назвала: 1,", self.call("/duels")[1])
+
+    def test_a_duel_over_the_limit_does_not_start(self):
+        self.call("/duels/models", {"model": "openrouter/x/new"})
+        for text in ("", "-1", "много", "1001", "1e3"):
+            status, page = self.call("/duels/limit", {"cents": text})
+            self.assertEqual((status, "от 0 до 1000" in page), (422, True), text)
+        self.assertEqual(self.call("/duels/limit", {"cents": "0,1"})[0], 303)
+        self.assertIn("openrouter/x/new", self.call("/duels")[1], "the models stay")
+        self.call("/duels/models", {"model": "openrouter/x/newer"})
+        self.assertEqual(self.today()["limit"], 1000, "the limit stays")
+        self.fight()                                # 0,04 цента, about 0,074 expected
+        self.fight()                                # its own answers are known now: 0,04 more
+        status, page = self.call("/duels", {"title": "Мой текст", "first": self.one, "second": self.two})
+        self.assertEqual(status, 422)
+        for part in ("не помещается в дневной предел. Предел 0,1 цента, сегодня потрачено: 0,08 цента, эта дуэль: примерно 0,04 цента", 'value="Мой текст"'):
+            self.assertIn(part, page)
+        self.call("/duels/limit", {"cents": "0"})
+        status, page = self.call("/duels", {"title": "a", "first": self.one, "second": "openrouter/x/new", "unknown": 1})
+        self.assertEqual((status, "не помещается" in page), (422, True))
+        self.assertEqual(len(self.duels()), 2)
+
+    def test_an_unknown_price_needs_consent(self):
+        self.assertIn("обычная модель: цена пока неизвестна", self.call("/duels")[1])
+        form = {"title": "Мой текст", "first": self.one, "second": "claude, обычная модель"}
+        status, page = self.call("/duels", form)
+        self.assertEqual((status, self.duels()), (422, []))
+        for part in ("неизвестно, сколько стоит ответ claude, обычная модель", "может превысить предел", 'value="Мой текст"', 'name="unknown"'):
+            self.assertIn(part, page)
+        self.fight(second=form["second"], unknown=1)
+        self.assertEqual(self.today()["spent"], 30_200)
+        self.assertEqual(self.call("/duels", form)[0], 303, "the price is known now")
+
+    def test_cents_in_words(self):
+        self.assertEqual([play.duel.cents(n) for n in (0, 0.5, 1, 2, 11, 20, 21, 25, 112)],
+                         ["0 центов", "0,5 цента", "1 цент", "2 цента", "11 центов", "20 центов", "21 цент", "25 центов", "112 центов"])
 
     def test_bad_forms(self):
         for first, second in ((self.one, self.one), (self.one, "rm -rf /")):

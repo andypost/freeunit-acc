@@ -72,6 +72,14 @@ nobody. The list offers claude, codex and pi with their own default models, a fe
 cheap models when Pi is signed in to OpenRouter, and those that you add. A duel
 runs two programs at once, one duel at a time.
 
+The page says what the duels of today cost, failed ones too, and their limit: 20
+cents a day until you set another number there (`cents_a_day` in `models.json`).
+The day is that of the computer's clock. A duel whose expected price does not fit
+is not started. The limit is checked before the start, so a long answer can pass
+it by the price of one duel. When a price is unknown, the form says so and asks
+for your consent; such answers are counted apart, not in the sum. The limit
+is only for duels: units that work in the town have their own.
+
 `/reputation` follows the rules of "XP, HP и навыки ботов FreeUnit":
 
 | | From | At a new incarnation |
@@ -92,7 +100,7 @@ your own. Another client sends the fields `model`, `cost` (dollars), `work`
 is what the program counted, also when you pay by subscription. Runs that ended
 without a report are not counted yet.
 
-Programs: `/duels?format=json` (`fu-duels/1`), `/reputation?format=json`
+Programs: `/duels?format=json` (`fu-duels/1`, with `today`: spent, limit, unknown), `/reputation?format=json`
 (`fu-reputation/1`, money in millionths of a dollar), `/reputation?format=trust`
 (`fu-trust/1`, only the number of accepted reports). `/reputation#unit-NAME` is
 the place of one unit.

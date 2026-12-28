@@ -64,7 +64,11 @@ ANSWERS = {
 
 
 class Refused(Exception):
-    """The desk said no, and why."""
+    """The desk or the model's program said no, and why.  "cost": the dollars that were spent all the same, None: unknown."""
+
+    def __init__(self, why, cost=None):
+        super().__init__(why)
+        self.cost = cost
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -190,17 +194,18 @@ def told(program, out):
         if program == "claude":
             found = json.loads(lines[-1])
             if found["is_error"]:
-                raise Refused(f"программа {program} не ответила: {plain(str(found['result']))[:100]}")
+                raise Refused(f"программа {program} не ответила: {plain(str(found['result']))[:100]}", found.get("total_cost_usd"))
             used = found.get("modelUsage") or {}    # a small helper model can be there too
             return found["result"], max(used, key=lambda m: used[m].get("outputTokens", 0), default=""), found.get("total_cost_usd"), ""
         if program == "pi":
             said = [m for line in lines if '"message_end"' in line[:40] and (m := json.loads(line)["message"])["role"] == "assistant"]
             if not said:
                 raise ValueError("no answer in it")
+            cost = sum(m["usage"]["cost"]["total"] for m in said)
             if said[-1]["stopReason"] in ("error", "aborted"):
-                raise Refused(f"программа {program} не ответила: {plain(str(said[-1].get('errorMessage')))[:100]}")
+                raise Refused(f"программа {program} не ответила: {plain(str(said[-1].get('errorMessage')))[:100]}", cost)
             return ("".join(c["text"] for c in said[-1]["content"] if c["type"] == "text"), said[-1]["model"],
-                    sum(m["usage"]["cost"]["total"] for m in said), str(said[-1].get("thinkingLevel") or "")[:20])
+                    cost, str(said[-1].get("thinkingLevel") or "")[:20])
     except (ValueError, KeyError, TypeError, AttributeError):
         pass                                        # another version of the program: its words are the answer
     return out, "", None, ""
@@ -221,7 +226,7 @@ def ask(command, text, minutes, more=(), wait=lambda: None):
         try:
             run = subprocess.Popen(asked, stdin=given, stdout=out, cwd=folder, env=environment(command, more))
         except OSError as why:
-            raise Refused(f"программа {command[0]} не запускается: {why.strerror}") from None
+            raise Refused(f"программа {command[0]} не запускается: {why.strerror}", 0) from None
         try:
             while True:
                 try:
@@ -241,9 +246,9 @@ def ask(command, text, minutes, more=(), wait=lambda: None):
     report, model, cost, effort = told(program, printed) if asked != command and printed.strip() else (printed, "", None, "")
     report = plain(report)
     if model and not report and not status:
-        raise Refused(f"модель {model} закончила без ответа")
+        raise Refused(f"модель {model} закончила без ответа", cost)
     if status or not report:
-        raise Refused(f"программа {command[0]} не ответила (код {status}). Проверьте в ней вход и модель.")
+        raise Refused(f"программа {command[0]} не ответила (код {status}). Проверьте в ней вход и модель.", cost)
     if not re.fullmatch(r"[\w~@][\w.:/@ -]{0,58}[\w)]", model):       # as in desk.py; else the program is all we know
         model = program if program in SIGN_IN else ""
     way = version(command[0]) if program in SIGN_IN else program[:40]

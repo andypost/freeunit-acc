@@ -5,6 +5,9 @@ chance decided, and chooses; only then the names, prices and times are shown.  U
 server tells them.  The answers are texts for the player: no task of the desk is closed by them.  A victory is
 shown in the reputation of the model (reputation.py) and gives no experience to a unit.
 
+The duels of one day, by the clock of this computer, have a limit of their own: a duel whose expected price does not
+fit into it is not started.  An unknown price fits only when the player agreed to it before the start.
+
 The duels are in duels.db beside the other files of the desk, the models of the page in models.json of the town.
 """
 
@@ -28,6 +31,7 @@ from reputation import fitting, mean, money, seconds
 MINUTES = 10                                        # the longest time for an answer
 MODELS_MAX, SHOWN = 12, 20                          # models to choose from; duels in the list
 ANSWER_ROOM = 5000                                  # bytes of each answer on the page of the duel, the rest is behind a link
+LIMIT, LIMIT_MAX = 20, 1000                         # cents a day for all duels, until the player sets another number
 TOKENS = 1000                                       # of an answer, to guess the price of a model that did not answer here yet
 PI = "pi -p --no-session --no-tools"
 # Prices of openrouter.ai on 2026-12-27, dollars for a million tokens: only a first guess, then our own answers count.
@@ -36,6 +40,13 @@ CHEAP = (("deepseek/deepseek-v4.1-flash", 0.05, 0.24), ("qwen/qwen4-35b-a3b", 0.
 CHOICES = {"1": "Лучше ответ 1", "2": "Лучше ответ 2", "both": "Оба хороши", "none": "Оба плохи"}
 STATES = {"running": "юниты думают", "ready": "ждёт вашего выбора", "done": "выбор сделан", "failed": "не состоялась"}
 e = html.escape
+
+
+def cents(n):
+    """A number of cents in words: 20 центов, 0,5 цента."""
+    if n != int(n):
+        return f"{n:g} цента".replace(".", ",")
+    return f"{n:g} " + ("центов" if n % 10 in (0, 5, 6, 7, 8, 9) or n % 100 in (11, 12, 13, 14) else "цент" if n % 10 == 1 else "цента")
 
 
 def database():
@@ -77,13 +88,17 @@ class Duels:
 
     # ---------- models ----------
 
-    def own(self):
-        """The models that the player added, names for Pi."""
+    def kept(self):
+        """What the player set: "pi", names of models for Pi, and "cents_a_day"."""
         try:
             with open(self.file, encoding="utf-8") as f:
-                return [m for m in json.load(f)["pi"] if isinstance(m, str)]
+                return json.load(f)
         except FileNotFoundError:
-            return []
+            return {}
+
+    def own(self):
+        """The models that the player added, names for Pi."""
+        return [m for m in self.kept().get("pi", []) if isinstance(m, str)]
 
     def models(self):
         """What can fight here: label: (command, price of a token in, out), or (command, None, None)."""
@@ -105,16 +120,49 @@ class Duels:
                 return
             if len(self.models()) >= MODELS_MAX:
                 raise self.refused(f"Больше {MODELS_MAX} моделей в списке не поместится. Лишние можно убрать в файле {self.file}.")
-            self.save(self.file, {"pi": [*own, name]})
+            self.save(self.file, self.kept() | {"pi": [*own, name]})
 
     def guess(self, db, label, in_, out):
-        """The price of one answer: the mean of the last ones, else from the price list, else None."""
-        past = [r["cost"] for r in db.execute("SELECT cost FROM answers WHERE label = ? AND cost IS NOT NULL ORDER BY duel DESC LIMIT 10", (label,))]
+        """The price of one answer: the mean of the last ones, else from the price list, else None.  A failure can cost less, so it does not count."""
+        past = [r["cost"] for r in db.execute("SELECT cost FROM answers WHERE label = ? AND cost IS NOT NULL AND report != '' ORDER BY duel DESC LIMIT 10", (label,))]
         return mean(past) if past else None if out is None else round(TOKENS * (in_ + out))
+
+    # ---------- money ----------
+
+    def limit(self):
+        """Cents a day."""
+        n = self.kept().get("cents_a_day")
+        return n if type(n) in (int, float) and 0 <= n <= LIMIT_MAX else LIMIT
+
+    def set_limit(self, text):
+        text = text.strip().replace(",", ".")
+        if not re.fullmatch(r"[0-9]{1,4}(\.[0-9])?", text) or float(text) > LIMIT_MAX:
+            raise self.refused(f"Предел это число центов от 0 до {LIMIT_MAX}, например 20 или 0,5.")
+        with self.lock:
+            self.save(self.file, self.kept() | {"cents_a_day": float(text) if "." in text else int(text)})
+
+    def today(self, db):
+        """What the duels started today cost so far, also the failed ones, and how many answers did not tell their price."""
+        midnight = int(time.mktime((*time.localtime()[:3], 0, 0, 0, 0, 0, -1)))
+        spent, unknown = db.execute("SELECT COALESCE(SUM(cost), 0), COALESCE(SUM(cost IS NULL AND state != 'running'), 0) "
+                                    "FROM answers JOIN duels ON duels.id = duel WHERE time >= ?", (midnight,)).fetchone()
+        return {"spent": spent, "unknown": unknown, "limit": round(self.limit() * 10_000)}
+
+    def afford(self, db, labels, models, agreed):
+        """Refuse a duel that does not fit into the limit, or whose price is unknown while the player did not agree to that."""
+        now, prices = self.today(db), {label: self.guess(db, label, *models[label][1:]) for label in labels}
+        known, unknown = sum(p for p in prices.values() if p is not None), sorted(label for label, p in prices.items() if p is None)
+        if now["spent"] + known > now["limit"] or (unknown and now["spent"] >= now["limit"]):
+            raise self.refused(f"Дуэль не началась: она не помещается в дневной предел. Предел {cents(self.limit())}, сегодня потрачено: {money(now['spent'])}, "
+                               f"эта дуэль: {'цена неизвестна' if unknown else 'примерно ' + money(known)}. Подождите до завтра или поменяйте предел ниже.")
+        if unknown and not agreed:
+            raise self.refused(f"Дуэль не началась: неизвестно, сколько стоит ответ {' и '.join(unknown)}. Такая дуэль может превысить предел. "
+                               "Если это подходит, отметьте согласие над кнопкой и начните ещё раз.")
 
     # ---------- a duel ----------
 
-    def start(self, title, do, labels):
+    def start(self, title, do, labels, agreed=False):
+        """agreed: the player was told that a price is unknown and starts all the same."""
         title, do = " ".join(title.split()), do.strip()
         if not title or len(title) > desk.TEXT_MAX or len(do) > desk.REPORT_MAX:
             raise self.refused("Нужно короткое название задания, до 200 знаков.")
@@ -125,6 +173,7 @@ class Duels:
         with self.lock, closing(database()) as db:
             if db.execute("SELECT 1 FROM duels WHERE state = 'running'").fetchone():
                 raise self.refused("Одна дуэль уже идёт. Дождитесь её конца.")
+            self.afford(db, labels, models, agreed)
             number = db.execute("INSERT INTO duels (time, title, do) VALUES (?, ?, ?)", (int(time.time()), title, do)).lastrowid
             for place, label in enumerate(labels, 1):
                 db.execute("INSERT INTO answers (duel, place, label, run) VALUES (?, ?, ?, ?)", (number, place, label, models[label][0]))
@@ -158,7 +207,7 @@ class Duels:
             report, model, cost, *_ = bot.ask(shlex.split(run), text, MINUTES, os.environ.get("FU_BOT_ENV", "").split(), wait)
             report = desk.no_key(report)
         except (bot.Refused, desk.Refused) as said:
-            report, why = "", str(said)
+            report, why, cost = "", str(said), getattr(said, "cost", cost)
         except Exception as said:                   # whatever it is, the duel must end
             report, why = "", f"ошибка: {type(said).__name__}"
         with closing(database()) as db:
@@ -234,28 +283,35 @@ class Duels:
         form, models = form or {}, self.models()
         with closing(database()) as db:
             prices = {label: self.guess(db, label, in_, out) for label, (_, in_, out) in models.items()}
+            now = self.today(db)
             db.execute("COMMIT")
 
         def options(chosen):
             return "".join(f'<option value="{e(m)}"{" selected" if m == chosen else ""}>{e(m)}: '
                            f'{"цена пока неизвестна" if p is None else "примерно " + money(p)}</option>' for m, p in prices.items())
         names = list(models)
+        spent = (f'<p id="today">Сегодня дуэли потратили: {money(now["spent"])}. Их дневной предел: {cents(self.limit())}.'
+                 + (f' Ответов, цену которых программа не назвала: {now["unknown"]}, в сумму они не вошли.' if now["unknown"] else "") + "</p>")
+        agree = (f"""<p><label><input type="checkbox" name="unknown" value="1"{" checked" if form.get("unknown") else ""}> Начать, даже если цена модели неизвестна.</label>
+Такая дуэль может превысить дневной предел.</p>""" if None in prices.values() else "")
         if len(names) > 1:
             fight = f"""<form method="post" action="/duels">
 <label for="title">Задание для обеих моделей</label><input id="title" name="title" required maxlength="200" autocomplete="off" value="{e(form.get('title', '')[:200])}">
 <label for="do">Подробности, если нужны</label><textarea id="do" name="do" rows="3" maxlength="2000">{e(form.get('do', '')[:2000])}</textarea>
 <label for="first">Первая модель и цена её ответа</label><select id="first" name="first">{options(form.get("first", names[0]))}</select>
 <label for="second">Вторая модель и цена её ответа</label><select id="second" name="second">{options(form.get("second", names[1]))}</select>
-<p>Дуэль стоит столько, сколько обе цены вместе. Длинный ответ стоит дороже.</p><button>Начать дуэль</button></form>"""
+<p>Дуэль стоит столько, сколько обе цены вместе. Длинный ответ стоит дороже.</p>{agree}<button>Начать дуэль</button></form>"""
         else:
             fight = "<p>Для дуэли нужны две модели, а в списке их меньше. Поставьте claude, codex или pi и войдите в них, или добавьте модель для Pi.</p>"
         add = """<form method="post" action="/duels/models"><label for="model">Добавить модель для Pi, например openrouter/qwen/qwen4-35b-a3b</label>
 <input id="model" name="model" required maxlength="60" autocomplete="off" autocapitalize="none" spellcheck="false"><button>Добавить модель</button></form>""" if shutil.which("pi") else ""
+        limit = f"""<form method="post" action="/duels/limit"><label for="cents">Дневной предел дуэлей, в центах</label>
+<input id="cents" name="cents" required maxlength="6" inputmode="decimal" autocomplete="off" value="{e(form.get("cents", f"{self.limit():g}".replace(".", ","))[:6])}"><button>Поменять предел</button></form>"""
         lines = [f'<li><a href="/duel/{d["id"]}">Дуэль {d["id"]}, «{e(d["title"][:80])}»</a>: {e(self.result(d))}</li>' for d in self.last()]
         return screen.page("Дуэли моделей", f"""
 <p>Две модели решают одно задание. Вы читаете ответы без имён и выбираете лучший, потом имена открываются.</p>
-{fight}<h2>Прошлые дуэли</h2>{screen.listed("duels", lines, 3500, "Дуэлей ещё не было.")}
-{add}<p><a href="/reputation">Репутация</a>. Программам: <a href="/duels?format=json">дуэли в JSON</a>. <a href="/">В город</a></p>""", notice)
+{spent}{fight}<h2>Прошлые дуэли</h2>{screen.listed("duels", lines, 3500, "Дуэлей ещё не было.")}
+{limit}{add}<p><a href="/reputation">Репутация</a>. Программам: <a href="/duels?format=json">дуэли в JSON</a>. <a href="/">В город</a></p>""", notice)
 
     def page(self, number, answer=0, part=1, notice=""):
         """One duel, or one answer of it in full."""
@@ -307,7 +363,10 @@ class Duels:
         """The answer and its kind, or None."""
         as_json = query.get("format") == "json"
         if path == "/duels":
-            return ((json.dumps(fitting({"format": "fu-duels/1", "duels": self.last()}, "duels"), ensure_ascii=False), "application/json") if as_json
+            with closing(database()) as db:
+                now = self.today(db)
+                db.execute("COMMIT")
+            return ((json.dumps(fitting({"format": "fu-duels/1", "today": now, "duels": self.last()}, "duels"), ensure_ascii=False), "application/json") if as_json
                     else (self.list_page(), "text/html"))
         if found := re.fullmatch(r"/duel/([0-9]{1,9})", path):
             numbers = [int(query[k]) if re.fullmatch(r"[0-9]{1,3}", query.get(k, "")) else default for k, default in (("answer", 0), ("part", 1))]
@@ -318,9 +377,12 @@ class Duels:
     def post(self, path, form):
         """Do what the form says: the address to go to, or None."""
         if path == "/duels":
-            return f"/duel/{self.start(form.get('title', ''), form.get('do', ''), [form.get('first', ''), form.get('second', '')])}"
+            return f"/duel/{self.start(form.get('title', ''), form.get('do', ''), [form.get('first', ''), form.get('second', '')], form.get('unknown') == '1')}"
         if path == "/duels/models":
             self.add_model(form.get("model", ""))
+            return "/duels"
+        if path == "/duels/limit":
+            self.set_limit(form.get("cents", ""))
             return "/duels"
         if (found := re.fullmatch(r"/duel/([0-9]{1,9})", path)) and form.get("choice") in CHOICES:
             self.choose(int(found[1]), form["choice"])
