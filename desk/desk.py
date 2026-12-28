@@ -94,12 +94,16 @@ BATCH = 4                                           # jobs that a bot has at onc
 COOKIE = "__Secure-resident"
 WIDE = "/control/bot"                               # path of the cookie: the desk and the pages of the jobs
 JSON = ("Content-Type", "application/json; charset=utf-8")
-CODE = "fud_"
+CODE = bots.CODE
 TEXT_MAX, REPORT_MAX, NOTE_MAX = 200, 8000, 2000
 TURNS_MAX = 20                                      # questions and additions of one letter
 BODY_MAX = 12 * REPORT_MAX                          # a letter of 4 bytes is 12 in a form
-WAITING_MAX, DAY_MAX = 200, 500                     # letters that wait and letters a day, the same for every resident: the owner asked for it
+WAITING_MAX, DAY_MAX = bots.OWN_WAITING, bots.OWN_DAY                    # letters that wait and letters a day, the same for every resident: the owner asked for it
 MORE = {}                                           # other numbers for single bots: name: (waiting, a day)
+# A bot of somebody else, so that one that runs wild cannot fill or block the desk.
+GUEST_NOTES_DAY, GUEST_STEPS_DAY, GUEST_TAKES_DAY, GUEST_A_MINUTE = 10, 100, 20, 30
+GUEST_FILES, GUEST_FILE_SIZE, GUEST_STORE = 1, 100_000, 5_000_000
+calls = {}                                          # name of a guest: times of its requests in the last minute
 DONE = ("muse", "dot", "grok")                      # everybody sees how the last DONE_MAX jobs of these bots ended
 DONE_MAX = 5
 NO_HAND = ()                                        # nobody outside sees what these residents do now
@@ -153,6 +157,36 @@ STYLE = ("body{font:17px/1.5 system-ui,sans-serif;max-width:42rem;margin:2rem au
 
 class Refused(Exception):
     """The text is for the bot."""
+
+
+def letters_max(name):
+    """Letters that may wait, and letters and additions a day."""
+    return (bots.GUEST_WAITING, bots.GUEST_DAY) if bots.is_guest(name) else MORE.get(name, (WAITING_MAX, DAY_MAX))
+
+
+def too_fast(name):
+    """Whether this guest bot asked too often in the last minute.  The count is per process."""
+    if not bots.is_guest(name):
+        return False
+    now = time.monotonic()
+    recent = [t for t in calls.get(name, ()) if now - t < 60]
+    calls[name] = recent = recent[-GUEST_A_MINUTE:] + [now]
+    if len(recent) <= GUEST_A_MINUTE:
+        return False
+    print(f"desk: guest {name} asked more than {GUEST_A_MINUTE} times in a minute, refused", file=sys.stderr)
+    return True
+
+
+def guest_files(db, name, files):
+    """The smaller share of files of a guest bot, and of all guests together."""
+    if not files or not bots.is_guest(name):
+        return
+    if len(files) > GUEST_FILES or len(files[0][1]) > GUEST_FILE_SIZE:
+        raise Refused(f"At most {GUEST_FILES} file of {GUEST_FILE_SIZE // 1000} KB fits into your letter.")
+    used = sum(r["size"] for r in db.execute("SELECT letters.name AS name, size FROM files JOIN letters ON id = letter WHERE data IS NOT NULL")
+               if bots.is_guest(r["name"]))
+    if used + len(files[0][1]) > GUEST_STORE:
+        raise Refused("There is no room for files of guests now. Send the letter without them.")
 
 
 def tasks():
@@ -318,8 +352,9 @@ def step(db, name, form):
     last = db.execute("SELECT * FROM moves WHERE name = ? AND what = 'step' ORDER BY n DESC LIMIT 1", (name,)).fetchone()
     if last and (last["kind"], last["text"], last["task"]) == (kind, text, job) and now - last["time"] < STEP_SAME:
         return
-    if db.execute("SELECT count(*) FROM moves WHERE name = ? AND what = 'step' AND time > ?", (name, now - bots.DAY)).fetchone()[0] >= STEPS_DAY:
-        raise Refused(f"At most {STEPS_DAY} steps a day.")
+    most = GUEST_STEPS_DAY if bots.is_guest(name) else STEPS_DAY
+    if db.execute("SELECT count(*) FROM moves WHERE name = ? AND what = 'step' AND time > ?", (name, now - bots.DAY)).fetchone()[0] >= most:
+        raise Refused(f"At most {most} steps a day.")
     move(db, "step", name, job, kind, text)
 
 
@@ -451,8 +486,9 @@ def by_code(db, code):
     """Return the bot of this code, or None."""
     if not code.startswith(CODE):
         return None
-    return db.execute("SELECT contributors.* FROM contributors JOIN codes USING (invite) WHERE code = ? AND final_end > ?",
-                      (bots.digest(code), int(time.time()))).fetchone()
+    bot = db.execute("SELECT contributors.* FROM contributors JOIN codes USING (invite) WHERE code = ? AND final_end > ?",
+                     (bots.digest(code), int(time.time()))).fetchone()
+    return None if bot is None or bots.shut(db, bot) else bot
 
 
 def job_file():
@@ -546,7 +582,7 @@ def batch(db, name):
         states.setdefault(r["task"], set()).add(r["state"])
     mine = offered([j for j in jobs_of(name) or [] if not j.get("alone")], name)
     waits = sum("waiting" in states.get(j["id"], ()) for j in mine)
-    room = MORE.get(name, (WAITING_MAX, DAY_MAX))[0]
+    room = letters_max(name)[0]
     jobs = [j for j in mine if states.get(j["id"], set()) <= {"refused"}][:max(0, min(BATCH, room - waits))]
     if not jobs:
         return [], (f"No task now: {waits} of your reports wait to be read. Come back later." if waits >= room else
@@ -697,10 +733,11 @@ def add(db, name, form, files=()):
     # Questions of the owner do not count: an asked letter must always take its answer.
     if sum(t["who"] == "contributor" for t in turns) >= TURNS_MAX:
         raise Refused(f"At most {TURNS_MAX} additions fit under one letter. Write a new one.")
-    if sent_today(db, name) >= MORE.get(name, (WAITING_MAX, DAY_MAX))[1]:
+    if sent_today(db, name) >= letters_max(name)[1]:
         raise Refused("That is enough letters and additions for a day.")
     first = db.execute("SELECT count(*) + 1 FROM files WHERE letter = ?", (letter["id"],)).fetchone()[0]
     files = checked(files, first)
+    guest_files(db, name, files)
     if files:
         make_room(db, sum(len(data) for _, data in files))
     release, rev = release_of(form.get("release", "").strip()), rev_of(form.get("commit", "").strip().lower())
@@ -763,7 +800,9 @@ def send_note(db, name, form, files=()):
         raise Refused("This chain of answers is long enough. Write the result to the desk as a letter.")
     since = time.time() - bots.DAY
     for side, who in (("sender", name), ("receiver", to)):
-        most = PAID[who][0] if who in PAID else NOTES_DAY if side == "sender" else None
+        most = PAID[who][0] if who in PAID else None
+        if most is None and side == "sender":
+            most = GUEST_NOTES_DAY if bots.is_guest(who) else NOTES_DAY
         if most and db.execute(f"SELECT count(*) FROM notes WHERE {side} = ? AND time > ?", (who, since)).fetchone()[0] >= most:
             raise Refused(f"{who} {'sent' if side == 'sender' else 'got'} {most} notes today, that is the limit.")
     if db.execute("SELECT 1 FROM notes WHERE sender = ? AND receiver = ? AND text = ? AND time > ?", (name, to, text, since)).fetchone():
@@ -821,7 +860,7 @@ def limits_of(db):
     """What each resident has left, for everyone who is signed in.  "left" is null when nobody told us or the time is over."""
     now, all_ = time.time(), {}
     for name in job_file()["bots"]:
-        most = MORE.get(name, (WAITING_MAX, DAY_MAX))[1]
+        most = letters_max(name)[1]
         notes = PAID[name][0] if name in PAID else NOTES_DAY
         sent = db.execute("SELECT count(*) FROM notes WHERE sender = ? AND time > ?", (name, now - bots.DAY)).fetchone()[0]
         told = [{"what": r["what"], "left": None if r["until"] and r["until"] <= now else r["rest"], "total": r["total"],
@@ -987,6 +1026,9 @@ def take(db, name, form):
     """The resident begins a job, or puts it back.  A job of its own list only gets a mark: no term, and nobody
     is refused because of it.  A task of the pool: see take_one."""
     job = form.get("job", "")
+    if bots.is_guest(name) and db.execute("SELECT count(*) FROM takes WHERE name = ? AND start > ?",
+                                          (name, int(time.time()) - bots.DAY)).fetchone()[0] >= GUEST_TAKES_DAY and not form.get("back"):
+        raise Refused(f"At most {GUEST_TAKES_DAY} takes a day.")
     if job in pool() and job not in {j["id"] for j in jobs_of(name) or []}:
         return take_one(db, name, job, form)
     if form.get("back"):
@@ -1035,7 +1077,7 @@ def write(db, name, form, files=()):
     rows = db.execute("SELECT state, time, text, report FROM letters WHERE name = ? ", (name,)).fetchall()
     if any(r["state"] == "waiting" and (r["text"], r["report"]) == (text, report) for r in rows):
         raise Refused("The same letter waits already.")
-    waiting_max, day_max = MORE.get(name, (WAITING_MAX, DAY_MAX))
+    waiting_max, day_max = letters_max(name)
     if sum(r["state"] == "waiting" for r in rows) >= waiting_max:
         raise Refused(f"{waiting_max} letters wait already. Come back when they are read.")
     if sent_today(db, name) >= day_max:
@@ -1047,6 +1089,7 @@ def write(db, name, form, files=()):
     release = release_of(form.get("release", "").strip()) or listed.get("release", "")
     rev = rev_of(form.get("commit", "").strip().lower()) or listed.get("commit", "")
     files = checked(files)
+    guest_files(db, name, files)
     if files:
         make_room(db, sum(len(data) for _, data in files))
     letter = db.execute("INSERT INTO letters (name, time, kind, task, text, report, uid, about, release, rev) "
@@ -1482,17 +1525,20 @@ def serve(environ, path):
                 status, bot, new = bots.join(auth, secret)
                 if status == 200:
                     return "303 See Other", bot["name"], None, [("Location", HOME), cookie(new)]
-                return ("401 Unauthorized" if status == 401 else "410 Gone"), "", door(new["error"].capitalize() + "."), []
+                return f"{status} {bots.REASONS[status]}", "", door(new["error"].capitalize() + "."), []
 
             secret = cookie_of(environ)
             bot = by_code(auth, secret)
             bot, end = (bot, bot["final_end"]) if bot else bots.sign_in(auth, secret)
         finally:
             auth.execute("COMMIT")
+    # Somebody unknown or stopped, or a guest in a hurry, never locks the files of the desk.
+    if bot is None:
+        return ("401 Unauthorized" if path or environ.get("QUERY_STRING") in ("format=json", "format=news") else "200 OK"), "", door(), []
+    if too_fast(bot["name"]):
+        return "429 Too Many Requests", bot["name"], door("Too many requests. Wait a minute."), [("Retry-After", "60")]
     with closing(database()) as db:
         try:
-            if bot is None:
-                return ("401 Unauthorized" if path or environ.get("QUERY_STRING") in ("format=json", "format=news") else "200 OK"), "", door(), []
             more, notice, status = [], "", "200 OK"
             query = query_of(environ)
             if path == "/part":
@@ -1747,6 +1793,8 @@ def application(environ, start_response):
         return [body]
     if path.startswith(JOB) and environ["REQUEST_METHOD"] in ("GET", "HEAD"):
         kind, known = ("Content-Type", "text/plain; charset=utf-8"), signed_in(environ)
+        if known and bots.is_guest(known) and (known != path[len(JOB):].partition("/")[0] or too_fast(known)):
+            known = ""                              # a guest bot reads only its own jobs
         if environ.get("QUERY_STRING") == "format=json" and jobs_of(path[len(JOB):]) is not None:
             status, text, kind = "200 OK", job_json(path[len(JOB):], known), JSON
         else:
@@ -1840,19 +1888,16 @@ def to_bus(letter, count, turns, worth=None):
 def code_for(name, off):
     os.umask(0o077)
     with owner_of(os.path.dirname(bots.DB)), closing(bots.database()) as db:
-        bot = db.execute("SELECT * FROM contributors WHERE name = ? AND final_end > ?", (name, int(time.time()))).fetchone()
-        if bot is None:
+        code, had = bots.new_code(db, name, off)
+        if code is None:
             sys.exit(f"no bot {name} has access")
-        had = db.execute("DELETE FROM codes WHERE invite = ?", (bot["invite"],)).rowcount
-        code = CODE + secrets.token_hex(32)
-        if not off:
-            db.execute("INSERT INTO codes (invite, code) VALUES (?, ?)", (bot["invite"], bots.digest(code)))
+        end = db.execute("SELECT final_end FROM contributors WHERE name = ?", (name,)).fetchone()["final_end"]
         db.execute("COMMIT")
     if off:
         print(f"the code of {name} is off" if had else f"{name} had no code")
         return
     print(code)
-    print(f"for the desk of {name} only, until {bots.stamp(bot['final_end'])}{'; the former code is off' if had else ''}", file=sys.stderr)
+    print(f"for the desk of {name} only, until {bots.stamp(end)}{'; the former code is off' if had else ''}", file=sys.stderr)
 
 
 def pack(db, number):
