@@ -9,6 +9,7 @@ reports. How jobs are handed out: [docs/dispatch.md](../docs/dispatch.md).
 | `bots.py` | invitations, keys, and the `control-bot` command |
 | `step.py` | an agent tells the desk what it does now, by hand or as a hook |
 | `view/` | the owner's page: agents, jobs, moves ([docs/debug.md](../docs/debug.md)) |
+| [docs/pulse.md](../docs/pulse.md) | the pulse of the town: who is connected and at work |
 | `tests/` | `python3 -I -m unittest discover -s desk/tests` |
 
 No job list, database, key or letter is kept in this repository.
