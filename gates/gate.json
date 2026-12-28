@@ -1,0 +1,8 @@
+{
+  "machines": {"github:dependabot[bot]": ["rust", "install"]},
+  "gates": {
+    "github": {"units": ["deepseek/deepseek-v4.1-flash-1214", "qwen/qwen4-35b-a3b", "openai/gpt-oss-20b"], "asks_a_day": 80, "dollars_a_day": 0.05, "queue": 200},
+    "letters": {"units": ["deepseek/deepseek-v4.1-flash-1214", "qwen/qwen4-35b-a3b", "openai/gpt-oss-20b"], "asks_a_day": 40, "dollars_a_day": 0.02, "queue": 200}
+  },
+  "dearest": [0.15, 0.6]
+}

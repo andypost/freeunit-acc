@@ -127,6 +127,9 @@ jobs:
       - name: Tests of the yard
         run: python3 -I -m unittest discover -s yard/tests -v
 
+      - name: Tests of the gates, and the invented items
+        run: python3 gates/suite.py
+
   # The static variant: a released FreeUnit serves the page with its `share`
   # route.  The package is a release asset; its hash is pinned here and
   # checked before it is installed.  The container is a throw-away Debian
