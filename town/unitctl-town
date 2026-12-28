@@ -4,6 +4,11 @@
 `unitctl town ...` runs this file when it is in PATH (a link is enough).  It also
 works alone, as `unitctl-town ...`.
 
+  (no command)         opens the screen of the town, as `play`.  Without FreeUnit it needs only Python;
+                       a town that has its own FreeUnit is started, when it is down
+  setup                a desk on FreeUnit: check this machine, two questions, then `up`;
+                       later it starts that town again, or shows what runs
+  check                what this machine has and what is missing; changes nothing
   up [--dir DIR] [--port N] [--user NAME] [--unitd FILE] [--inbox FILE]
                        start the desk, and /friends/ when this repository has it
   down                 stop them; letters, bots and settings stay in DIR
@@ -14,15 +19,18 @@ works alone, as `unitctl-town ...`.
   worker NAME [ARGUMENTS]
                        a bot that takes tasks from the desk and sends reports (play/bot.py);
                        invite NAME first
+  play [ARGUMENTS]     the same; ARGUMENTS are those of play/play.py, for a town without FreeUnit
+  site                 the sites of this town; `site add drupal`, `site add wordpress`, `site remove NAME`
+  share NAME           opens a site to the internet for an hour, after a yes; `share NAME off` closes it
   step KIND [TEXT]     tell the desk what an agent does now
 
 `up` starts its own unitd.  With `unitctl -s ADDRESS town up` it uses the running
 unitd at ADDRESS instead: it adds its applications and listeners there and `down`
 takes only those away.
 
-DIR is $FU_TOWN_DIR, else ~/.local/share/fu-town.  Its jobs.json and tasks.json
+DIR is $FU_TOWN_DIR, else ~/.local/share/fu-town, or fu-play there when only that has a town.  Its jobs.json and tasks.json
 are the lists that the owner writes (docs/dispatch.md).  The services listen on
-127.0.0.1 only: the desk on --port (8214), /friends/ on the next one.
+127.0.0.1 only: the desk with its screen on --port (8214), /friends/ and /shares on the next two.
 """
 
 import argparse
@@ -37,12 +45,27 @@ import socket
 import subprocess
 import sys
 import time
+import urllib.request
+import webbrowser
+
+import first                            # beside this file, also when a link was called
+import share
+import sites
 
 REPOSITORY = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 PORT = 8214
+PLAY_PORTS = range(8230, 8240)          # of play/play.py without FreeUnit, one for each town
+NEW = os.path.expanduser("~/.local/share/fu-town")
+OLD = os.path.expanduser("~/.local/share/fu-play")      # where play.py keeps a town when it was started by itself
+CONTROL = sys.modules[__name__]
 SOCKET_MAX = 100                        # a path of a unix socket has about 107 bytes, on macOS 103
 WAIT = 15                               # seconds that a start or a stop may take
 FIRST = {"jobs.json": {"rules": "", "bots": {}}, "tasks.json": {"tasks": []}, "state.json": {}}
+
+
+# Commands whose arguments go on untouched, also --help.
+WORDS = {"bot": ("desk", "bots.py"), "desk": ("desk", "desk.py"), "friends": ("friends", "friends.py"), "step": ("desk", "step.py"),
+         "worker": ("play", "bot.py")}
 
 
 def die(text):
@@ -111,21 +134,37 @@ class Town:
             die(f"there is no town in {self.folder}, run 'up' first")
         return self
 
+    def screen(self):
+        """Whether play.py serves the desk together with its screen.  It starts bots, so only for an ordinary user."""
+        if self.settings.get("user") or not self.settings.get("own", True):
+            return False
+        try:
+            with open(os.path.join(REPOSITORY, "play", "play.py"), encoding="utf-8") as f:
+                return "FU_PLAY_FOLDER" in f.read()
+        except FileNotFoundError:
+            return False
+
+    def database(self):
+        """A town that began with play.py alone has its bots beside its other files, and keeps them there."""
+        old, new = self.path("bots.db"), self.path("data", "bots.db")
+        return old if os.path.exists(old) and not os.path.exists(new) else new
+
     def services(self):
         """Name: (folder of the code, module, its page, its port)."""
         port = self.settings["port"]
-        found = {"town-desk": ("desk", "desk", "/control/bot/desk", port)}
+        found = {"town-desk": ("play", "play", "/", port) if self.screen() else ("desk", "desk", "/control/bot/desk", port)}
         if os.path.exists(os.path.join(REPOSITORY, "friends", "friends.py")):
             found["town-friends"] = ("friends", "friends", "/friends/", port + 1)
+        found["town-shares"] = ("town", "board", "/shares", port + 2)
         return found
 
     def environment(self):
         """The same for the applications and for the commands, so that both open the same files."""
         port = self.settings["port"]
-        return {"CONTROL_BOT_DB": self.path("data", "bots.db"), "CONTROL_BOT_STATE": self.path("state.json"),
+        return {"CONTROL_BOT_DB": self.database(), "CONTROL_BOT_STATE": self.path("state.json"),
                 "DESK_JOBS": self.path("jobs.json"), "DESK_TASKS": self.path("tasks.json"),
                 "DESK_SITE": f"127.0.0.1:{port}", "DESK_INBOX": self.settings.get("inbox", ""),
-                "DESK_BUS": self.path("bus", "bus.log"),
+                "DESK_BUS": self.path("bus", "bus.log"), "SHARES": self.path("shares"),
                 "FRIENDS_DB": self.path("data", "friends.db"), "FRIENDS_SITE": f"http://127.0.0.1:{port + 1}"}
 
     def application(self, folder, module):
@@ -133,6 +172,9 @@ class Town:
         made = {"type": "python", "path": [os.path.join(REPOSITORY, folder)], "module": module,
                 "environment": self.environment(), "processes": {"max": 1, "spare": 0, "idle_timeout": 20},
                 "limits": {"timeout": 10}}
+        if module == "play":            # it knows who is here and holds the bots that it started, so it stays
+            made.update(processes=1, threads=4, limits={"timeout": 30})
+            made["environment"].update(FU_PLAY_FOLDER=self.folder, FU_PLAY_PORT=str(self.settings["port"]))
         if user := self.settings.get("user"):
             made["user"] = user
         return made
@@ -140,9 +182,9 @@ class Town:
 
 # ---------- commands ----------
 
-def page(port, path):
+def page(port, path, timeout=10):
     """The status of a page of a service, 0 when nobody answers."""
-    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
     try:
         connection.request("GET", path)
         return connection.getresponse().status
@@ -163,9 +205,9 @@ def free(port):
 
 
 def start_unitd(town, program):
-    program = program or shutil.which("unitd") or shutil.which("freeunitd")
+    program = program or first.find_unitd()
     if not program:
-        die("there is no unitd in PATH: install FreeUnit with its Python module, or give --unitd FILE")
+        die("there is no unitd here, see 'unitctl town check': install FreeUnit with its Python module, or give --unitd FILE")
     line = [program, "--control", "unix:" + town.settings["socket"], "--pid", town.path("unit", "unit.pid"),
             "--log", town.path("unit", "unit.log"), "--statedir", town.path("unit", "state"), "--tmpdir", town.path("unit")]
     if user := town.settings.get("user"):
@@ -224,9 +266,11 @@ def up(town, a):
     if a.inbox:
         settings["inbox"] = os.path.abspath(a.inbox)
     town.settings = settings
+    if port := screen_of(town):         # two programs must not write the same files
+        die(f"this town is open without FreeUnit at http://127.0.0.1:{port}/, close it in its window with Ctrl+C and try again")
     if len(os.fsencode(settings["socket"])) > SOCKET_MAX:
         die(f"{settings['socket']} is too long for a socket, choose a shorter --dir")
-    for _, _, _, port in town.services().values():
+    for port in [s[3] for s in town.services().values()] + [s["port"] for s in settings.get("sites", {}).values()]:
         if not free(port):
             die(f"something listens on 127.0.0.1:{port}, choose another --port")
 
@@ -248,6 +292,9 @@ def up(town, a):
             put(settings["socket"], f"/config/listeners/127.0.0.1:{port}", {"pass": f"applications/{name}"})
             if (code := page(port, path)) != 200:
                 raise RuntimeError(f"http://127.0.0.1:{port}{path} answers {code or 'nothing'}, see the log of unitd")
+        for name in settings.get("sites", {}):
+            sites.Sites(town, CONTROL).start(name)
+        share.Shares(town, CONTROL).close_all()     # after a crash unitd still has them; a new start needs a new yes
     except (RuntimeError, OSError) as why:
         take_away(town)
         die(f"{why}; everything was taken back")
@@ -298,6 +345,7 @@ def down(town):
     if not answers(town.settings["socket"]):
         print("the town is down already")
         return
+    share.Shares(town, CONTROL).close_all()
     take_away(town)
     print(f"the town is down; its files stay in {town.folder}")
 
@@ -314,7 +362,94 @@ def status(town):
         good = good and code == 200
         state = "up" if code == 200 else f"answers {code}" if code else "down"
         print(f"{name.removeprefix('town-'):8} {state}, http://127.0.0.1:{port}{path}")
+    sites.Sites(town, CONTROL).show()
     return 0 if good else 1
+
+
+def screen_of(town):
+    """The port where play.py shows this town without FreeUnit, 0 when it does not."""
+    for port in PLAY_PORTS:
+        try:
+            with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(f"http://127.0.0.1:{port}/now", timeout=2) as answer:
+                lines = answer.read(20_000).decode(errors="replace").splitlines()
+        except (OSError, http.client.HTTPException):
+            continue
+        if any(line.startswith("Папка: ") and os.path.realpath(line[7:]) == os.path.realpath(town.folder) for line in lines):
+            return port
+    return 0
+
+
+def play(town, args):
+    """The screen of the town: of its FreeUnit when it has one, else of play.py alone.  An open one is shown again."""
+    quiet = args == ["--no-browser"]
+    if not args or quiet:
+        port = screen_of(town)
+        if not port and town.settings:
+            if not answers(town.settings["socket"]) and (code := up(town, main_parser().parse_args(["up"]))):
+                return code
+            port = town.settings["port"]
+        if port:
+            address = f"http://127.0.0.1:{port}/" + ("" if page(port, "/now") == 200 else "control/bot/desk")
+            print(f"The town is open: {address}\n         Only this computer can open it.")
+            if not quiet:
+                webbrowser.open(address)
+            return 0
+    elif town.settings and answers(town.settings["socket"]) and not any(a.startswith(("--folder", "-h", "--help")) for a in args):
+        die("this town runs in FreeUnit already, open it without options: unitctl town")
+    program = os.path.join(REPOSITORY, "play", "play.py")
+    if not os.path.exists(program):
+        die("this repository has no play/play.py")
+    if town.folder == NEW and os.path.exists(os.path.join(OLD, "bots.db")):
+        print(f"There is another town in {OLD}: unitctl town --dir {OLD}")
+    port = next((p for p in PLAY_PORTS if free(p)), PLAY_PORTS[0])
+    os.execv(sys.executable, [sys.executable, program, "--folder", town.folder, "--port", str(port), *args])
+
+
+def site(town, words, parser):
+    if not words:
+        if not town.settings.get("sites"):
+            print("no sites yet: unitctl town site add drupal, or wordpress")
+        return sites.Sites(town, CONTROL).show()
+    if words[0] == "add" and len(words) in (2, 3) and words[1] in sites.KINDS:
+        if os.geteuid() == 0 or town.settings.get("user") or os.environ.get("UNITCTL_CONTROL_SOCKET") or not town.settings.get("own", True):
+            die("a site needs a town of an ordinary user with its own unitd, not of root and not in a shared one")
+        # All that can be missing is found before the long download.
+        if not first.ready(first.machine(), php=True):
+            return 1
+        if not (town.settings and answers(town.settings["socket"])):
+            if up(town, parser.parse_args(["up", *([] if town.settings else ["--port", str(first.free_ports(free, PORT))])])):
+                return 1
+            print()
+        return sites.Sites(town, CONTROL).add(words[1], (words[2:] or words[1:2])[0])
+    if words[0] == "remove" and len(words) == 2:
+        if not answers(town.made().settings["socket"]):
+            die("the town is down, run 'up' first")
+        share.Shares(town, CONTROL).forget(words[1])
+        return sites.Sites(town, CONTROL).remove(words[1])
+    parser.error("use: site | site add drupal|wordpress [NAME] | site remove NAME")
+
+
+def share_site(town, a):
+    shares = share.Shares(town.made(), CONTROL)
+    if not a.name:
+        return shares.show()
+    if not answers(town.settings["socket"]):
+        die("the town is down, run 'up' first")
+    return shares.off(a.name) if a.off else shares.open(a.name, getattr(a, "with"), a.minutes)
+
+
+def known(town, name):
+    """The desk gives tasks only to the bots of jobs.json, so a bot of this town gets its line there."""
+    path = town.path("jobs.json")
+    with open(path, encoding="utf-8") as f:
+        jobs = json.load(f)
+    if name in jobs.setdefault("bots", {}):
+        return
+    jobs["bots"][name] = []
+    with open(path + ".new", "w", encoding="utf-8") as f:
+        json.dump(jobs, f, ensure_ascii=False, indent=1)
+    shutil.copymode(path, path + ".new")
+    os.replace(path + ".new", path)
 
 
 def code_file(town, name):
@@ -331,6 +466,7 @@ def code_file(town, name):
         os.makedirs(town.path("codes"), mode=0o700, exist_ok=True)
         with open(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w", encoding="utf-8") as f:
             f.write(got.stdout.strip() + "\n")
+    known(town, name)
     return path
 
 
@@ -343,23 +479,39 @@ def run(town, folder, file, args):
     os.execve(sys.executable, [sys.executable, program, *args], {**os.environ, **town.environment()})
 
 
-def main(args):
+def home():
+    """The folder of the town: the usual one, or that of play.py when a town is only there."""
+    made = any(os.path.exists(os.path.join(NEW, name)) for name in ("town.json", "bots.db"))
+    return OLD if not made and os.path.exists(os.path.join(OLD, "bots.db")) else NEW
+
+
+def main_parser():
     parser = argparse.ArgumentParser(prog="unitctl town", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--dir", default=os.environ.get("FU_TOWN_DIR") or os.path.expanduser("~/.local/share/fu-town"), help=argparse.SUPPRESS)
-    commands = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")
-    for name in ("up", "down", "status"):
+    parser.add_argument("--dir", default=os.environ.get("FU_TOWN_DIR") or home(), help=argparse.SUPPRESS)
+    commands = parser.add_subparsers(dest="command", metavar="COMMAND")
+    commands.add_parser("check")
+    commands.add_parser("site").add_argument("words", nargs="*")
+    commands.add_parser("play", add_help=False)
+    one = commands.add_parser("share")
+    one.add_argument("name", nargs="?")
+    one.add_argument("off", nargs="?", choices=["off"])
+    one.add_argument("--with", choices=list(share.tunnel.KINDS), help="the service of the tunnel; without it, the first that is installed")
+    one.add_argument("--minutes", type=int, default=60)
+    for name in ("setup", "up", "down", "status"):
         one = commands.add_parser(name)
         one.add_argument("--dir", default=argparse.SUPPRESS, help="the folder of the town")
         if name == "up":
-            one.add_argument("--port", type=int, help=f"of the desk; /friends/ has the next one (default {PORT})")
+            one.add_argument("--port", type=int, help=f"of the desk; /friends/ and /shares have the next two (default {PORT})")
             one.add_argument("--user", help="for root: the user of the services")
             one.add_argument("--unitd", help="the program unitd, when it is not in PATH")
             one.add_argument("--inbox", help="tools/inbox of freeunit-harness, which 'desk accept' needs")
-    # Their arguments go on untouched, also --help.
-    words = {"bot": ("desk", "bots.py"), "desk": ("desk", "desk.py"), "friends": ("friends", "friends.py"), "step": ("desk", "step.py"),
-             "worker": ("play", "bot.py")}
-    for name in words:
+    for name in WORDS:
         commands.add_parser(name, add_help=False)
+    return parser
+
+
+def main(args):
+    parser, words = main_parser(), WORDS
     a, rest = parser.parse_known_args(args)
     town = Town(a.dir)
     if a.command in words:
@@ -370,9 +522,31 @@ def main(args):
             os.environ["FU_DESK_CODE_FILE"] = code_file(town, rest[0])
         if a.command in ("step", "worker"):
             os.environ.setdefault("FU_DESK_URL", f"http://127.0.0.1:{town.settings['port']}/control/bot/desk")
+        if a.command == "bot" and rest[:1] == ["invite"] and len(rest) > 1:
+            code = subprocess.run([sys.executable, os.path.join(REPOSITORY, *words["bot"]), *rest], env={**os.environ, **town.environment()}).returncode
+            if not code:
+                known(town, rest[1])
+            return code
         run(town, *words[a.command], rest)
+    if a.command in (None, "play"):
+        return play(town, rest)
     if rest:
         parser.error(f"unknown: {' '.join(rest)}")
+    if a.command == "check":
+        return 0 if first.check(first.machine()) else 1
+    if a.command in ("site", "share"):
+        if rest:
+            parser.error(f"unknown: {' '.join(rest)}")
+        try:
+            return site(town, a.words, parser) if a.command == "site" else share_site(town, a)
+        except sites.Failed as why:
+            die(why)
+    if a.command == "setup":
+        if town.settings and answers(town.settings["socket"]):
+            return status(town)
+        if town.settings:               # not the first run: start it as it was
+            return up(town, parser.parse_args(["up"]))
+        return first.setup(town.folder, free, os.path.realpath(__file__))
     if a.command == "up":
         return up(town, a)
     return {"down": down, "status": status}[a.command](town.made())
