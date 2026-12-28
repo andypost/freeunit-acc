@@ -93,7 +93,7 @@ class Source:
         self.git("fetch", "-q", "--prune", "origin")
 
     def git(self, *words):
-        return tool("git", "-c", "user.name=night", "-c", "user.email=night@localhost", *words, cwd=self.folder)
+        return tool("git", "-c", "user.name=night", "-c", "user.email=night@localhost", "-c", "commit.gpgsign=false", *words, cwd=self.folder)
 
     def has(self, branch):
         return bool(self.git("branch", "-r", "--list", f"origin/{branch}"))
@@ -103,7 +103,7 @@ class Source:
         place = f"{self.folder}-{name}"
         if not os.path.isdir(place):
             self.git("worktree", "add", "-q", "--detach", "--force", place, f"origin/{base}")
-        git = lambda *words: tool("git", "-c", "user.name=night", "-c", "user.email=night@localhost", *words, cwd=place)  # noqa: E731
+        git = lambda *words: tool("git", "-c", "user.name=night", "-c", "user.email=night@localhost", "-c", "commit.gpgsign=false", *words, cwd=place)  # noqa: E731
         git("checkout", "-q", "--force", "--detach", f"origin/{base}")
         made = [f"{base} {git('rev-parse', '--short', 'HEAD')}"]
         for draft in drafts:

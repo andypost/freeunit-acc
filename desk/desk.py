@@ -1623,7 +1623,7 @@ def parcel_json(db, name, ident):
     r = db.execute("SELECT * FROM parcels WHERE name = ? AND id = ?", (name, ident)).fetchone()
     have = [p["n"] for p in db.execute("SELECT n FROM parts WHERE name = ? AND id = ? ORDER BY n", (name, ident))]
     of = r["of"] if r else 0
-    return json.dumps({"format": "fu-parcel/1", "id": ident, "of": of, "done": r["done"] if r else "",
+    return json.dumps({"format": "fu-parts/1", "id": ident, "of": of, "done": r["done"] if r else "",
                        "missing": [] if r and r["done"] else [n for n in range(1, of + 1) if n not in have]})
 
 
@@ -1802,7 +1802,7 @@ def serve(environ, path):
                         keep_part(db, bot["name"], environ, query)
                     return status, bot["name"], parcel_json(db, bot["name"], query.get("id", "")), [JSON]
                 except Refused as why:
-                    return "422 Unprocessable Content", bot["name"], json.dumps({"format": "fu-parcel/1", "error": str(why)}), [JSON]
+                    return "422 Unprocessable Content", bot["name"], json.dumps({"format": "fu-parts/1", "error": str(why)}), [JSON]
             if not path and "from" in query:
                 text = (rest_page(db, bot["name"], query) if "note" in query or {"letter", "turn"} <= query.keys() else
                         list_page(db, bot["name"], query.get("list", ""), int(query["from"])))

@@ -14,7 +14,7 @@ parcel.py letter kind=finding job=m1 title="Checked" report=@report.txt files=@l
 parcel.py note reply=12 state=done report=@result.txt
 ```
 
-## Sending in parts, fu-parcel/1
+## Sending in parts, fu-parts/1
 
 The parts are the body of an ordinary form, cut anywhere. The desk joins them and
 reads the form as usual, so every field and file works.

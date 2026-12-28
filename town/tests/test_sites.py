@@ -24,6 +24,11 @@ import weather                                                              # no
 from test_town import PROGRAM, ROOT, UNITD, Case                            # noqa: E402
 
 
+def has_traces():
+    said = subprocess.run([UNITD, "--version"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True).stdout
+    return "--otel" in said
+
+
 def quiet():
     return contextlib.redirect_stdout(io.StringIO())
 
@@ -121,7 +126,19 @@ class Served(Case):
             self.add("bad")
         self.assertIn("no sites", self.town("site"))
 
+    def test_a_freeunit_without_traces_says_so(self):
+        if has_traces():
+            self.skipTest("this FreeUnit has OpenTelemetry")
+        self.add("a")
+        town = self.control.Town(self.folder)
+        with contextlib.redirect_stdout(io.StringIO()) as said:
+            self.control.start_weather(town)
+        self.assertIn("built without OpenTelemetry", said.getvalue())
+        self.assertNotIn("weather", town.settings)
+
     def test_the_weather_from_the_traces_of_freeunit(self):
+        if not has_traces():
+            self.skipTest("this FreeUnit was built without OpenTelemetry")
         self.add("a")
         with quiet():
             self.control.start_weather(self.control.Town(self.folder))

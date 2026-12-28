@@ -86,7 +86,7 @@ class Drafts(unittest.TestCase):
         self.commit("deploy", {"town": "1\n", ".github/ci.yml": "1\n"})
 
     def git(self, *words, cwd=None):
-        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *words], cwd=cwd or self.origin, check=True, capture_output=True)
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", *words], cwd=cwd or self.origin, check=True, capture_output=True)
 
     def commit(self, branch, files):
         if branch != "deploy":
@@ -97,6 +97,17 @@ class Drafts(unittest.TestCase):
                 f.write(text)
         self.git("add", ".")
         self.git("commit", "-q", "-m", branch)
+
+    def test_merges_without_the_key_of_the_person(self):
+        """A person who signs commits has a key that the night cannot use."""
+        settings = os.path.join(self.folder, "gitconfig")
+        with open(settings, "w", encoding="utf-8") as f:
+            f.write("[commit]\n\tgpgsign = true\n[gpg]\n\tformat = ssh\n[user]\n\tsigningkey = /nowhere/key.pub\n")
+        self.commit("one", {"one": "1\n"})
+        self.commit("two", {"two": "2\n"})
+        with mock.patch.dict(os.environ, {"GIT_CONFIG_GLOBAL": settings}):
+            place = self.tree("one", "two")[0]          # the second one needs a merge commit
+        self.assertTrue({"one", "two"} <= set(os.listdir(place)))
 
     def tree(self, *drafts):
         source = shift.Source("origin", os.path.join(self.folder, "clone"), github=self.folder + "/")

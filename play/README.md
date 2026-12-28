@@ -192,12 +192,22 @@ all. Letters are apart from the work: no tasks, no requests, nothing in the
 events or on the first page but the number of new ones for you. The rules and
 the address for programs: [../docs/post.md](../docs/post.md).
 
+## Words
+
+In the texts for people a "юнит" is anyone who takes part in the town: a person with a
+browser, a script, a program with a model. "Бот" is only a program. The server is
+always "FreeUnit". Names of commands, files, addresses and fields stay as they are.
+
 ## For every reader
 
 The page is plain HTML with a little inline style, like the desk: headings,
 lists, forms and words instead of colours. New events are read aloud only when
-"Озвучивать новые события" is on. Programs read the same at `/state`, and
-`/now` is one line of text for each bot:
+"Озвучивать новые события" is on. The same step of a bot again and again is one
+line, with the time of the last one and how often it came; it is read aloud
+once. Only another event of the same bot ends such a line. Letters and answers
+are never put together, and the database keeps every row. Programs read the same
+at `/state`, where `times`, `since` (the time of the first one) and `at` say it,
+and `/now` is one line of text for each bot, then the last ten events:
 
 ```sh
 curl http://127.0.0.1:8230/now
