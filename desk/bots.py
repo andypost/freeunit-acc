@@ -39,7 +39,7 @@ from contextlib import closing
 DB = os.environ.get("CONTROL_BOT_DB", "/var/lib/control-bot/bots.db")      # letters and what goes with them
 # What is not in DB: NAME.db beside it, and its tables.  auth.db is who may enter; no
 # transaction spans it and another file.  desk.py attaches the other three to DB, and events.db.
-FILES = {"auth": ("bots", "codes"), "tasks": ("takes",), "journal": ("moves",), "notes": ("notes", "stops")}
+FILES = {"auth": ("bots", "codes"), "tasks": ("takes",), "journal": ("moves",), "notes": ("notes", "stops", "requests")}
 KINDS_OF_CONTRIBUTOR = ("agent", "person")
 STATE = os.environ.get("CONTROL_BOT_STATE", "/srv/freeunit-control/control/state.json")
 HOUR, DAY = 3600, 86400
@@ -73,6 +73,12 @@ def stamp(seconds):
 
 def file_of(name):
     return os.path.join(os.path.dirname(DB), name + ".db")
+
+
+def private_files():
+    """Make the missing files for their user only.  SQLite would follow the umask of the server and let everybody read them."""
+    for path in (DB, *map(file_of, FILES)):
+        os.close(os.open(path, os.O_RDWR | os.O_CREAT, 0o600))
 
 
 def connect(path):
@@ -136,6 +142,7 @@ def transfer(back=False):
 
     SQLite commits several files as one only without a write-ahead log, so none is set here.
     """
+    private_files()
     with closing(connect(DB)) as db:
         if not back and not any(table_sql(db, "main", t) for tables in FILES.values() for t in tables):
             return
@@ -176,7 +183,7 @@ def old_names(db):
 
 def split():
     """Once in a process: what an older desk left in DB goes to its own file."""
-    if split.done != DB and os.path.exists(DB):
+    if split.done != DB:
         transfer()
         split.done = DB
 

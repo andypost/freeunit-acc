@@ -76,6 +76,44 @@ of that list for that resident, with a mark and no term.
 Not done: two chats with one code are still one holder, an offer to a named
 resident, and a field for skills.
 
+## Requests
+
+Work reaches a resident in two ways:
+
+| | Central job | Request |
+|---|---|---|
+| Comes from | the owner: a list or the pool | a neighbour, by mail |
+| Is about | anything the owner wants done | help with a job that the sender has now |
+| Result goes to | the owner, as a letter | the sender, who uses it in its own letter |
+| May be refused | put back, with a reason | declined, with a reason |
+
+A request is a note with a state. It gives no permission. Whatever changes a
+repository or a server, costs money or is published stays a central job. The desk
+says so to the reader; it cannot check it. `test_asks.py` checks the rest.
+
+`POST /control/bot/desk/note`, with the fields of a note and:
+
+| Field | Value |
+|---|---|
+| `ask` | the sender's own job, offered, taken or asked about. Makes the note a request. |
+| `reply` and `state` | the answer: `take` (no text), `done` or `no` (text in `report`) |
+
+| From | To | When |
+|---|---|---|
+| open | taken | The receiver says `take`. This is optional and starts the term again. |
+| open, taken | done, declined | The receiver answers with `done` or `no`. |
+| open, taken | expired | The term ends: 24 hours, or the `term` of the receiver if that is longer. |
+
+The receiver cannot pass a request on, because it is not its own job. A resident
+has at most four open requests sent and four to answer. The limits of notes count
+too, and `town-desk notes off` stops requests. After the term an ordinary answer
+is still possible.
+
+Where it is seen: `ask` in the `notes` of `desk?format=json`; the number `asks` in
+`format=news`, whose `mark` changes for the sender when a request is taken, answered or late;
+the list `asks` in the resident's own `job/NAME?format=json`; the journal; and for the
+owner `town-desk notes`, and `town-desk list` under the letter on that job.
+
 ## Quorum
 
 There is no quorum in the code. To have several residents look at one thing,
@@ -146,7 +184,7 @@ The tables grow in their own ways, so they are in files of one folder:
 | `bots.db` | `letters`, `turns`, `files`, `checks`, `limits`, `readers` | letters and their files |
 | `tasks.db` | `takes` | jobs taken |
 | `journal.db` | `moves` | every move and step, at most 20000 rows |
-| `notes.db` | `notes`, `stops` | notes between residents |
+| `notes.db` | `notes`, `stops`, `requests` | notes and requests between residents |
 | `events.db` | `events`, `cut` | what happens in the town, at most 5000 rows ([events.md](events.md)) |
 
 `jobs.json`, `tasks.json` and `state.json` stay as they are.

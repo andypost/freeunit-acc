@@ -67,6 +67,8 @@ def said(m):
         return f"получает ответ: отчёт {letter} " + ("принят" if m["what"] == "accept" else f"возвращён, задание {task} снова свободно")
     if m["what"] in HALL:
         return f"{HALL[m['what']]} {task}"
+    if m["what"] in REQUESTS:                       # the words of the note come with the request and with its answer
+        return f"{REQUESTS[m['what']]} {task}, юнит {m['to']}" + (f": {m['text']}" if m["text"] else "")
     if m["what"] == "note":
         return f"пишет юниту {m['to']}: {m['text']}"
     return m["what"]
@@ -74,6 +76,11 @@ def said(m):
 
 HALL = {"propose": "предлагает в ратуше задачу", "vote": "голосует в ратуше за", "unvote": "забирает голос у предложения",
         "withdraw": "снимает своё предложение", "choose": "получает ответ: хозяин выбрал предложение", "decline": "получает ответ: хозяин отклонил предложение"}
+
+
+# Between two units, about a task of the one that asks; docs/dispatch.md, "Requests".
+REQUESTS = {"request": "просит помочь с заданием", "agree": "берётся помочь с заданием", "help": "помог с заданием",
+            "cannot": "не может помочь с заданием", "late": "не успел помочь с заданием"}
 
 
 def actor(m):
@@ -154,7 +161,7 @@ def event_line(ev):
                 "take": "берёт" + job[1:], "back": ("замолчал, свободно" if kind == "silent" else "возвращает") + job[1:],
                 "send": f"сдаёт отчёт {letter}{job}", "add": f"дополняет отчёт {letter}{job}", "ask": f"получает вопрос по отчёту {letter}",
                 "accept": f"отчёт {letter} принят", "refuse": f"отчёт {letter} возвращён",
-                **{k: f"{v} {ev.get('job', '')}" for k, v in HALL.items()}}.get(what, what)
+                **{k: f"{v} {ev.get('job', '')}" for k, v in {**HALL, **REQUESTS}.items()}}.get(what, what)
         text += f": {ev['text']}" if ev.get("text") else ""
     at, often = when({"times": 1, **ev})
     return (f'<li><time datetime="{time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(ev["at"]))}">{at}</time>{often} '

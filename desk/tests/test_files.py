@@ -63,6 +63,22 @@ class Files(Desk):
         for name, moved in bots.FILES.items():
             self.assertEqual(tables(bots.file_of(name)), {"contributors" if t == "bots" else t for t in moved}, name)
 
+    def test_new_files_are_for_their_user_only(self):
+        names = [bots.DB, *map(bots.file_of, bots.FILES)]
+        self.fill()
+        self.old_desk()
+        for left in ([bots.DB], []):                     # an update of an older desk, then a new one
+            for path in names:
+                if path not in left and os.path.exists(path):
+                    os.remove(path)
+            bots.split.done = None
+            before = os.umask(0o022)                     # as a server has it, not the commands of the owner
+            try:
+                self.call(desk.HOME, self.muse, query="format=json")
+            finally:
+                os.umask(before)
+            self.assertEqual([os.stat(path).st_mode & 0o777 for path in names if path not in left], [0o600] * (len(names) - len(left)))
+
     def test_older_desk_is_split_and_answers_as_before(self):
         self.fill()
         before = self.own(self.muse)

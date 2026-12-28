@@ -196,6 +196,22 @@ class Hall(unittest.TestCase):
         self.assertEqual(self.call("/hall/77")[0], 404)
         self.assertEqual(self.call("/hall/vote", {"id": "nonsense"})[0], 422)
 
+    def test_a_question_of_the_hall_and_a_request_between_units_stay_apart(self):
+        """Two tables that were both called "asks" once: one would hide the other, or be moved into its file."""
+        self.units(ada="", bob="")
+        self.assertEqual(self.call("/hall/ask", {"what": "propose"})[0], 303)
+        self.assertEqual(self.call("/tasks", {"title": "Общее дело", "do": "Сделай."})[0], 303)
+        job = next(i for i in play.desk.pool() if i.startswith("own-"))
+        self.assertEqual(self.desk("ada", "take", {"job": job})[0], 303)
+        self.assertEqual(self.desk("ada", "note", {"to": "bob", "ask": job, "report": "Помоги с первой частью."})[0], 303)
+        play.bots.split.done = None                                     # as after a new start
+        self.assertEqual(self.desk("bob", "note", {"reply": "1", "state": "no", "report": "Сегодня не могу."})[0], 303)
+        self.assertEqual(json.loads(self.desk("bob", "hall")[1])["asked"]["what"], "propose")
+        page = self.call("/")[1]
+        self.assertIn("просит помочь с заданием «Общее дело», юнит bob: Помоги с первой частью.", page)
+        self.assertIn("не может помочь с заданием «Общее дело», юнит ada: Сегодня не могу.", page)
+        self.assertIn(f"просит помочь с заданием {job}", self.call("/events")[1])
+
     def test_a_question_ends(self):
         self.units(ada="")
         self.call("/hall/ask", {"what": "vote"})
