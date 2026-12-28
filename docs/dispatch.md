@@ -231,6 +231,7 @@ The tables grow in their own ways, so they are in files of one folder:
 | `tasks.db` | `takes` | jobs taken |
 | `journal.db` | `moves` | every move and step, at most 20000 rows |
 | `notes.db` | `notes`, `stops`, `requests`, `offers` | notes and requests between residents |
+| `spend.db` | `places`, `refusals`, `limits` | what paid models cost, 90 days, and the limit of a day ([spend.md](spend.md)); in a transaction of its own |
 | `post.db` | `mail`, `contacts`, `sent`, `stops` | personal letters, 90 days at most ([post.md](post.md)); never in one transaction with the others |
 | `events.db` | `events`, `cut` | what happens in the town, at most 5000 rows ([events.md](events.md)) |
 

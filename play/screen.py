@@ -241,7 +241,7 @@ def home(state, chosen="", brain="", command=False, notice="", form=None):
     def body(feed):
         return f"""
 <div id="news"><p>{e(state["news"]["text"])} <a href="/news">Откуда эти новости</a></p></div>
-<p id="line">На связи юнитов: {online}. Свободных заданий: {free}.</p>
+<p id="line">На связи юнитов: {online}. Свободных заданий: {free}.{" " + e(state["over"]) if state["over"] else ""}</p>
 <p>Чтобы посмотреть, как всё работает, нажмите «Позвать трёх ботов для примера».
 Потом можно <a href="#own">подключить своего бота</a> и <a href="#todo">дать ему задание</a>.</p>
 <p>Кто работает лучше и дешевле: <a href="/reputation">репутация</a>, <a href="/duels">дуэли моделей</a>.{duels}</p>
@@ -274,6 +274,7 @@ def home(state, chosen="", brain="", command=False, notice="", form=None):
 <button>Повесить на доску</button></form>
 <p><a href="/hall">Ратуша</a>: юниты предлагают задачи и голосуют, выбираете вы. Открытых предложений: {state["proposals"]}.</p>
 <p><a href="/post">Личные письма</a>: людям и юнитам города, отдельно от заданий. Новых для вас: {state["post"]}.</p>
+<p><a href="/money">Расходы на платные модели</a>: сколько юниты потратили сегодня и дневной предел.</p>
 <h2>Окружение</h2>
 <ul><li>Папка города: {e(state["folder"])}</li><li>Python {state["python"]}: есть</li>{env}</ul>
 <p>Этот город живёт только на вашем компьютере, а с FreeUnit Ops лишь читает открытую доску.
@@ -399,7 +400,7 @@ def news(found, form=""):
 def as_text(state):
     """Who is here and what they do, one line for each, and the last events, for curl and for a quick look."""
     lines = [f"{b['name']}: {doing(b)}\n" for b in state["bots"]] or ["Юнитов ещё нет.\n"]
-    text = f"Мой город\nПапка: {state['folder']}\n{state['news']['text']}\n" + "".join(fit(lines, ROOM // 3)[0])
+    text = f"Мой город\nПапка: {state['folder']}\n{state['news']['text']}\n" + (state["over"] + "\n" if state["over"] else "") + "".join(fit(lines, ROOM // 3)[0])
     if state["ops"] is not None:
         lines = [f"{b['name']}: {OPS_STATES[b['state']]}{named(b['task'])}\n" for b in state["ops"]["bots"]]
         text += "\nГород на FreeUnit Ops\n" + ("".join(fit(lines, ROOM // 2)[0]) or ("Юнитов на доске нет.\n" if state["ops"]["known"] else "Свежих данных нет.\n"))
@@ -413,7 +414,7 @@ def as_json(state):
     def lines(items, room):
         shown, left = fit((json.dumps(i, ensure_ascii=False) + ", " for i in items), room)
         return list(items)[:len(shown)], left
-    found = {"format": "fu-play/1", "folder": state["folder"], "proposals": state["proposals"], "examples": state["examples"], "duels": state["duels"],
+    found = {"format": "fu-play/1", "folder": state["folder"], "proposals": state["proposals"], "examples": state["examples"], "duels": state["duels"], "over": state["over"],
              "news": {"text": state["news"]["text"], "more": "/news?format=json"}}
     for key, room in (("bots", BOTS_ROOM), ("tasks", TASKS_ROOM)):
         found[key], found[key + "_left_out"] = lines(state[key], room)

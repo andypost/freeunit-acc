@@ -21,6 +21,7 @@ python3 play/play.py          # opens http://127.0.0.1:8230/
 | `screen.py` | the pages |
 | `hall_page.py` | the pages of the town hall; its rules are in `../desk/hall.py` |
 | `post_page.py` | the page of the personal letters for the owner; its rules are in `../desk/post.py` |
+| `money_page.py` | what the units spent today and the limit of a day; its rules are in `../desk/spend.py` |
 | `pulse.py` | reads who does what in another town |
 | `news.py` | the morning news, counted from the events of the town |
 | `duel.py` | two models do one task, the player reads the answers without names and chooses |
@@ -106,7 +107,8 @@ The day is that of the computer's clock. A duel whose expected price does not fi
 is not started. The limit is checked before the start, so a long answer can pass
 it by the price of one duel. When a price is unknown, the form says so and asks
 for your consent; such answers are counted apart, not in the sum. The limit
-is only for duels: units that work in the town have their own.
+is only for duels: units that work in the town have another one, on the page
+`/money`: 50 cents a day for all of them together, see `../docs/spend.md`.
 
 `/reputation` follows the rules of "XP, HP и навыки ботов FreeUnit":
 

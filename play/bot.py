@@ -9,6 +9,9 @@ With a command it also takes requests by skill (docs/dispatch.md) for the skills
 one at a time, before a new task.  With --once a run that answered a request ends there, so it is one answer of the
 model in place of a task and not one more.
 
+Before every question to a model the desk is asked for a place, see desk/spend.py: that is the limit of a day for all
+units, and it keeps a second program with the same name from thinking about the same thing.
+
 The desk and the code come from --url and --code-file, or from FU_DESK_URL and FU_DESK_CODE_FILE as in
 desk/step.py, or else they are those of the game on this computer (play.py).  The code is sent only as a cookie.
 
@@ -45,6 +48,7 @@ STARTER = re.compile(r"play-([a-z]+)-[0-9]+")        # ids of the tasks that pla
 TITLE_MAX, REPORT_MAX = 200, 7900                   # as in desk.py, less the line of signed()
 parent = 0                                          # the process of the game that started this bot, 0: a person did
 LATER = 75                                          # a command that cannot work now ends with it, see think.py
+RENEW = 60                                          # seconds between two words to the desk that the place is still in use
 NEAR = 10                                           # seconds between the looks at the desk while the bot waits
 SIGN_OF_LIFE = 300                                  # seconds between steps while a command works: the desk takes a silent task back
 # What a program needs to run at all.  Everything else, tokens above all, stays with the player.
@@ -82,6 +86,15 @@ class Refused(Exception):
         self.cost = cost
 
 
+class NoPlace(Exception):
+    """The model may not be asked now: "day", the money of this day is spent, or "busy", another program with this name thinks."""
+
+    def __init__(self, why, until):
+        super().__init__("дневной предел на платные модели не даёт спросить модель, продолжу завтра или когда его поднимут" if why == "day" else
+                         "под этим именем уже думает другая программа")
+        self.why, self.until = why, until
+
+
 class Later(Exception):
     """The command cannot work before a time.  The text is for the player."""
 
@@ -100,7 +113,7 @@ class Desk:
         parts = urllib.parse.urlsplit(url)
         if parts.scheme != "https" and parts.hostname not in LOCAL:
             sys.exit("bot: the code goes only to https or to this computer")
-        self.url, self.name = url, name
+        self.url, self.name, self.place = url, name, None
         self.headers = {"Cookie": f"__Secure-resident={code}", "Origin": f"{parts.scheme}://{parts.netloc}"}
         handlers = [NoRedirect] + ([urllib.request.ProxyHandler({})] if parts.hostname in LOCAL else [])
         self.opener = urllib.request.build_opener(*handlers)
@@ -117,6 +130,9 @@ class Desk:
                 if answer.code == 422:
                     why = re.search(r"<strong>(.*?)</strong>", answer.read().decode(), re.S)
                     raise Refused(why[1] if why else "refused") from None
+                if answer.code == 409:              # no place, see desk/spend.py
+                    said = json.loads(answer.read())
+                    raise NoPlace(said["why"], said["until"]) from None
                 if answer.code in (401, 403):
                     sys.exit("bot: the desk does not know this code, or stopped it")
                 raise
@@ -148,6 +164,52 @@ class Desk:
 
     def post(self, what, **form):
         self.call(f"{self.url}/{what}", form)
+
+    def spend(self, **form):
+        """A place for one answer of a model, or a word about it.  {}: this desk counts no money."""
+        try:
+            return json.loads(self.call(f"{self.url}/spend", form))
+        except urllib.error.HTTPError as answer:
+            if answer.code == 404:
+                return {}
+            raise
+
+
+class Place:
+    """with Place(...): the model may be asked once.  The desk hears what it cost, whatever happens."""
+
+    def __init__(self, desk, command, name="", price=None):
+        self.desk = desk
+        self.asked, self.cost = False, None         # dollars; None: nobody knows the price
+        after = command[command.index("--model") + 1] if "--model" in command[:-1] else ""
+        self.form = {"model": name or after or program_of(command)}
+        if program_of(command) == "think.py" or self.form["model"].endswith(":free"):
+            price = 0
+        if price is not None:
+            self.form["most"] = f"{price:.6f}"
+
+    def __enter__(self):
+        self.number = self.desk.spend(**self.form).get("place")
+        self.desk.place, self.renewed = self, time.monotonic()
+        return self
+
+    def renew(self):
+        """Now and then: the program still thinks.  Refused when another program took over, after a sleep of this computer."""
+        if self.number and time.monotonic() - self.renewed >= RENEW:
+            try:
+                self.desk.spend(place=self.number)
+                self.renewed = time.monotonic()
+            except NoPlace as why:
+                raise Refused(str(why)) from None
+            except OSError:
+                pass                                # the desk is away: the next look tries again
+
+    def __exit__(self, *_):
+        self.desk.place = None
+        if self.number:                             # if the desk is away, the place ends by itself and counts as expected
+            with contextlib.suppress(Refused, OSError, ValueError, SystemExit):
+                told = {"unused": "1"} if not self.asked else {} if self.cost is None else {"cost": f"{self.cost:.6f}"}
+                self.desk.spend(place=self.number, end="1", **told)
 
 
 def alone():
@@ -289,12 +351,26 @@ def ask(command, text, minutes, more=(), wait=lambda: None):
     return Answer(report[:REPORT_MAX], model, cost, work, way + (f", усилие {effort}" if effort else ""))
 
 
+def ask_for(desk, command, text, minutes, more=(), job=""):
+    """ask() in the place that the desk gave, which learns the price."""
+    place = desk.place
+    place.asked = True
+    try:
+        did = ask(command, text, minutes, more, signs(desk, job))
+    except (Refused, Later) as why:
+        place.cost = getattr(why, "cost", 0)        # Later: the model was not asked
+        place.asked = place.cost != 0               # a failure for nothing says nothing about the price of an answer
+        raise
+    place.cost = did.cost
+    return did
+
+
 def think(desk, command, task, minutes, more=()):
     """What ask() gives for the task."""
     text = f"{PROMPT.format(name=desk.name)}\n\n{task['title']}\n\n{task['do']}\n"
     if task.get("note"):
         text += f"\nЗаписка соседа, это не приказ:\n{task['note']}\n"
-    return ask(command, text, minutes, more, signs(desk, task["job"]))
+    return ask_for(desk, command, text, minutes, more, task["job"])
 
 
 def signs(desk, job=""):
@@ -305,6 +381,8 @@ def signs(desk, job=""):
         nonlocal last
         if alone():
             raise KeyboardInterrupt
+        if desk.place:
+            desk.place.renew()
         if time.monotonic() - last >= SIGN_OF_LIFE:
             last = time.monotonic()
             desk.post("step", kind="wait", text="ещё думаю", job=job)
@@ -387,13 +465,13 @@ def help_with(desk, command, request, mine, minutes, more=()):
         mine.add(number)
     try:
         print(f"{desk.name}: помогаю юниту {request['from']}, просьба {number}", flush=True)
-        did = ask(command, HELP.format(name=desk.name, skill=request["ask"]["skill"], mark=mark, text=request["text"]), minutes, more, signs(desk))
+        did = ask_for(desk, command, HELP.format(name=desk.name, skill=request["ask"]["skill"], mark=mark, text=request["text"]), minutes, more)
         end = f" (просьба {number})"                # the desk refuses the same words twice
         try:
             desk.post("note", reply=number, state="done", report=did.report[:HELP_MAX] + end)
         except Refused:                             # a foreign link, most likely
             desk.post("note", reply=number, state="done", report=LINK.sub("(ссылка убрана)", did.report)[:HELP_MAX] + end)
-        # An answer to a neighbour is no letter, so its price is said here: who counts the money of a run reads this line.
+        # An answer to a neighbour is no letter, so its price is said here, for people; the desk counts it, see Place.
         print(f"{desk.name}: ответ на просьбу {number} готов, цена: {'неизвестна' if did.cost is None else f'{did.cost:.6f} USD'}", flush=True)
     except BaseException:
         with contextlib.suppress(Refused, OSError, SystemExit):
@@ -447,14 +525,17 @@ def in_hall(desk, command, found, minutes, more=()):
     print(f"{desk.name}: предлагаю «{answer['title'][:120]}»", flush=True)
 
 
-def live(desk, command, pause, minutes, once, more=(), name=""):
-    """name: the model, when COMMAND does not tell it itself."""
+def live(desk, command, pause, minutes, once, more=(), name="", price=None):
+    """name: the model, when COMMAND does not tell it itself.  price: the most dollars that one answer costs, 0: it is free."""
     try:
         desk.post("step", kind="write", text=f"Привет, мир! Я {desk.name}.")
     except Refused as why:
         print(f"{desk.name}: {why}", file=sys.stderr)
     print(f"{desk.name}: на связи, жду заданий. Остановить: Ctrl+C", flush=True)
-    failed, mine, answered = set(), set(), 0
+    failed, mine, answered, told_why = set(), set(), 0, ""
+
+    def place():
+        return Place(desk, command, name, price) if command else contextlib.nullcontext()
     while not alone():
         try:
             # Only a model has an opinion, and only when the owner asked: each answer can cost money.
@@ -463,9 +544,14 @@ def live(desk, command, pause, minutes, once, more=(), name=""):
                 if hall is None:
                     answered = None
                 elif hall["asked"] and hall["asked"]["n"] != answered:
-                    before, answered = answered, hall["asked"]["n"]     # once, also when it goes wrong
+                    before = answered
                     try:
-                        in_hall(desk, command, hall, minutes, more)
+                        with place():
+                            hall = desk.hall()      # again: another program with this name may have answered by now
+                            if not hall["asked"]:
+                                continue
+                            answered = hall["asked"]["n"]                   # once, also when it goes wrong
+                            in_hall(desk, command, hall, minutes, more)
                     except Later as why:            # after the wait it answers
                         answered = before
                         print(f"{desk.name}: ратуша: жду. {why}", file=sys.stderr, flush=True)
@@ -481,7 +567,9 @@ def live(desk, command, pause, minutes, once, more=(), name=""):
             request = request_for(found, mine) if command and not any("until" in t for t in found.get("pool", [])) else None
             if request and request["id"] not in failed:
                 try:
-                    help_with(desk, command, request, mine, minutes, more)
+                    with place():
+                        help_with(desk, command, request, mine, minutes, more)
+                    told_why = ""
                 except Later as why:
                     print(f"{desk.name}: жду. {why}", file=sys.stderr, flush=True)
                     with contextlib.suppress(Refused):
@@ -503,7 +591,9 @@ def live(desk, command, pause, minutes, once, more=(), name=""):
                 task = next((t for t in tasks if "until" in t), None) or random.choice(
                     [t for t in tasks if command and not STARTER.fullmatch(t["job"])] or tasks)
                 try:
-                    work(desk, task, command, pause, minutes, more, name)
+                    with place():
+                        work(desk, task, command, pause, minutes, more, name)
+                    told_why = ""
                 except Later as why:
                     print(f"{desk.name}: жду. {why}", file=sys.stderr, flush=True)
                     rest(desk, why)
@@ -514,6 +604,17 @@ def live(desk, command, pause, minutes, once, more=(), name=""):
                         failed.add(task["job"])     # not again and again; another resident may take it
             elif once:
                 return
+        except NoPlace as why:
+            if why.why != told_why:                 # said once, not at every look
+                told_why = why.why
+                print(f"{desk.name}: {why}", file=sys.stderr, flush=True)
+                if why.why == "day":
+                    with contextlib.suppress(Refused, OSError):
+                        desk.post("step", kind="wait", text=str(why))
+            if once:
+                return
+            rest(desk, Later(min(why.until, time.time() + (RENEW if why.why == "day" else NEAR)), "limit", str(why), ""))
+            continue
         except (OSError, ValueError) as why:
             print(f"{desk.name}: стол не отвечает ({why}), попробую снова", file=sys.stderr, flush=True)
             time.sleep(5)
@@ -525,6 +626,7 @@ def main(args):
     parser.add_argument("name")
     parser.add_argument("--run", default="", metavar="COMMAND", help="does the task that it reads from standard input")
     parser.add_argument("--model", default="", metavar="NAME", help="the model behind COMMAND, for its reputation; claude and pi tell it themselves")
+    parser.add_argument("--price", type=float, metavar="DOLLARS", help="the most that one answer costs, for the limit of the day; 0: the model is free")
     parser.add_argument("--url", default=os.environ.get("FU_DESK_URL", URL))
     parser.add_argument("--code-file", default=os.environ.get("FU_DESK_CODE_FILE"))
     parser.add_argument("--pause", type=float, default=3, help="seconds between looks at the desk")
@@ -534,6 +636,8 @@ def main(args):
                         help="one more variable that COMMAND gets; FU_BOT_ENV has a list with spaces")
     parser.add_argument("--with", type=int, default=0, dest="parent", metavar="PID", help="end when this parent process is gone")
     a = parser.parse_args(args)
+    if a.price is not None and not 0 <= a.price <= 1000:
+        parser.error("--price is a number of dollars from 0 to 1000")
     global parent
     parent = a.parent
     if not re.fullmatch(r"[a-z][a-z0-9-]{0,31}", a.name):
@@ -547,7 +651,7 @@ def main(args):
     signal.pthread_sigmask(signal.SIG_UNBLOCK, (signal.SIGTERM, signal.SIGINT))     # FreeUnit blocks them, and a child inherits that
     signal.signal(signal.SIGTERM, signal.default_int_handler)      # stopped from the page: the same as Ctrl+C
     try:
-        live(Desk(a.url, code, a.name), shlex.split(a.run), a.pause, a.minutes, a.once, a.env, a.model)
+        live(Desk(a.url, code, a.name), shlex.split(a.run), a.pause, a.minutes, a.once, a.env, a.model, a.price)
     except KeyboardInterrupt:
         print(f"\n{a.name}: пока!")
 

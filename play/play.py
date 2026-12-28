@@ -38,10 +38,12 @@ import hall  # noqa: E402
 import hall_page  # noqa: E402
 import post  # noqa: E402
 import post_page  # noqa: E402
+import money_page  # noqa: E402
 import news  # noqa: E402
 import pulse  # noqa: E402
 import reputation  # noqa: E402
 import screen  # noqa: E402
+import spend  # noqa: E402
 import think  # noqa: E402
 import watch  # noqa: E402
 
@@ -380,7 +382,7 @@ class Game:
             found.append({"name": name, "state": "waits" if wait else ("works" if here else "lost") if task else "ready" if here else "new" if seen is None and name not in sent else "away",
                           "task": task, "waits_for": wait, "sent": sent.get(name, 0), "runs": self.runs(name), "command": shlex.join(self.command(name))})
         found.sort(key=lambda b: ("works", "waits", "ready", "lost", "new", "away").index(b["state"]))
-        return {"folder": self.folder, "proposals": proposals, "post": post.waiting(post.OWNER), "bots": found, "tasks": [t for t in tasks if t["state"] != "done"] + [t for t in reversed(tasks) if t["state"] == "done"],
+        return {"folder": self.folder, "proposals": proposals, "post": post.waiting(post.OWNER), "over": money_page.over(spend.known()), "bots": found, "tasks": [t for t in tasks if t["state"] != "done"] + [t for t in reversed(tasks) if t["state"] == "done"],
                 "duels": self.duels.waiting(), "ops": self.pulse.now(), "sites": desk.events.read(source="sites")["events"][::-1], "moves": moves[:SHOWN], "more": len(moves) > SHOWN, "examples": any(map(self.runs, EXAMPLES)),
                 "local": {b["name"] for b in found if os.path.exists(os.path.join(self.codes, b["name"]))},   # for the page only
                 "brains": [{"name": n, "run": run, "here": self.brain_here(n), "service": think.SERVICES.get(n, {}).get("title", "")} for n, run in BRAINS.items()],
@@ -419,6 +421,13 @@ class Game:
             return "/#now"
         if path == "/post":
             return self.write(form)
+        if path == "/money":
+            try:
+                with spend.database() as db:
+                    spend.set_limit(db, form.get("cents", ""))
+            except desk.Refused:
+                raise Refused(f"Предел это число центов от 0 до {spend.LIMIT_MAX}, например 50 или 0,5.") from None
+            return "/money"
         if path == "/news":
             self.news(asked=True)
             return "/news"
@@ -521,6 +530,8 @@ class Game:
                         text = self.hall_view("/hall", notice=notice, form=form)
                     elif path == "/post":
                         text = self.letters(notice=notice, form=form)
+                    elif path == "/money":
+                        text = money_page.spending(spend.known(), notice, form)
                     elif path in ("/key", "/first"):
                         text = self.model(form.get("service"), notice, form.get("name", ""))
                     else:
@@ -539,6 +550,8 @@ class Game:
             text = screen.events(desk.events.read()["events"][::-1], desk.units())
         elif method == "GET" and path == "/post":
             text = self.letters(number("from", 0))
+        elif method == "GET" and path == "/money":
+            text = money_page.spending(spend.known())
         elif method == "GET" and path == "/play.js":
             with open(os.path.join(HERE, "play.js"), encoding="utf-8") as f:
                 text, kind = f.read(), "text/javascript"

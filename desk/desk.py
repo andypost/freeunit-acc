@@ -1430,7 +1430,8 @@ def serve(environ, path):
     """Return the status, the name or "", the page or None, and more headers."""
     method = environ["REQUEST_METHOD"]
     wanted = {"": "GET", "/changes": "GET", "/enter": "POST", "/letter": "POST", "/note": "POST", "/limit": "POST", "/take": "POST", "/step": "POST",
-              "/hall": "GET", "/propose": "POST", "/vote": "POST", "/post": method if method in ("GET", "POST") else "GET"}.get(path)
+              "/hall": "GET", "/propose": "POST", "/vote": "POST", "/post": method if method in ("GET", "POST") else "GET",
+              "/spend": method if method in ("GET", "POST") else "GET"}.get(path)
     if wanted is None:
         return "404 Not Found", "", door("There is no such page."), []
     if method != wanted:
@@ -1465,6 +1466,13 @@ def serve(environ, path):
         except Refused as why:
             return "422 Unprocessable Content", bot["name"], door(f"Not done. {why}"), []
         return status, bot["name"], text, ([JSON] if as_json else []) if text else [("Location", f"{HOME}/post")]
+    if bot is not None and path == "/spend":
+        import spend                                # it needs this file, so it is not at the top
+        try:
+            status, text = spend.serve(bot["name"], read_form(environ)[0] if method == "POST" else None)
+        except Refused as why:
+            return "422 Unprocessable Content", bot["name"], door(f"Not done. {why}"), []
+        return status, bot["name"], text, [JSON]
     hall_notice = ""
     if bot is not None and path in ("/hall", "/propose", "/vote"):
         import hall                                 # it needs this file, so it is not at the top
