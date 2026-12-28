@@ -212,6 +212,27 @@ class Hall(unittest.TestCase):
         self.assertIn("не может помочь с заданием «Общее дело», юнит ada: Сегодня не могу.", page)
         self.assertIn(f"просит помочь с заданием {job}", self.call("/events")[1])
 
+    def test_a_request_by_skill_is_told_in_words(self):
+        self.units(ada="", bob="", cid="")
+        with open(play.desk.JOBS) as f:
+            jobs = json.load(f)
+        for name in ("bob", "cid"):
+            jobs.setdefault("units", {}).setdefault(name, {})["skills"] = ["docs"]
+        with open(play.desk.JOBS + ".new", "w") as f:
+            json.dump(jobs, f)
+        os.replace(play.desk.JOBS + ".new", play.desk.JOBS)
+        self.assertEqual(self.call("/tasks", {"title": "Общее дело", "do": "Сделай."})[0], 303)
+        job = next(i for i in play.desk.pool() if i.startswith("own-"))
+        self.assertEqual(self.desk("ada", "take", {"job": job})[0], 303)
+        self.assertEqual(self.desk("ada", "note", {"skill": "docs", "ask": job, "report": "Прочитай памятку."})[0], 303)
+        self.assertIn("просит помочь с заданием «Общее дело», навык docs: Прочитай памятку.", self.call("/")[1])
+        self.assertEqual(self.desk("bob", "note", {"reply": "1", "state": "no"})[0], 303)
+        self.assertEqual(self.desk("cid", "note", {"reply": "1", "state": "take"})[0], 303)
+        page = self.call("/")[1]
+        self.assertIn("не может помочь с заданием «Общее дело», юнит ada<", page)
+        self.assertIn("берётся помочь с заданием «Общее дело», юнит ada", page)
+        self.assertEqual(self.call("/events")[0], 200)
+
     def test_a_question_ends(self):
         self.units(ada="")
         self.call("/hall/ask", {"what": "vote"})

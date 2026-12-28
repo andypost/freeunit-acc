@@ -68,7 +68,8 @@ def said(m):
     if m["what"] in HALL:
         return f"{HALL[m['what']]} {task}"
     if m["what"] in REQUESTS:                       # the words of the note come with the request and with its answer
-        return f"{REQUESTS[m['what']]} {task}, юнит {m['to']}" + (f": {m['text']}" if m["text"] else "")
+        whom = f", юнит {m['to']}" if m["to"] else f", навык {m['kind']}" if m["kind"] else ""
+        return f"{REQUESTS[m['what']]} {task}{whom}" + (f": {m['text']}" if m["text"] else "")
     if m["what"] == "note":
         return f"пишет юниту {m['to']}: {m['text']}"
     return m["what"]
@@ -80,7 +81,8 @@ HALL = {"propose": "предлагает в ратуше задачу", "vote": 
 
 # Between two units, about a task of the one that asks; docs/dispatch.md, "Requests".
 REQUESTS = {"request": "просит помочь с заданием", "agree": "берётся помочь с заданием", "help": "помог с заданием",
-            "cannot": "не может помочь с заданием", "late": "не успел помочь с заданием"}
+            "cannot": "не может помочь с заданием", "late": "не успел помочь с заданием",
+            "lapse": "никого не дождался с просьбой по заданию"}
 
 
 def actor(m):
