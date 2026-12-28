@@ -26,8 +26,11 @@ def ask(port, path):
         connection.close()
 
 
-def sites(folder):
-    """The state of every site in the town.json of this folder.  A town without FreeUnit has none."""
+def sites(folder, took=None):
+    """The state of every site in the town.json of this folder.  A town without FreeUnit has none.
+
+    took gets the microseconds that a good first answer needed.
+    """
     try:
         with open(os.path.join(folder, "town.json"), encoding="utf-8") as f:
             there = json.load(f).get("sites", {})
@@ -36,14 +39,17 @@ def sites(folder):
     found = {}
     for name, site in there.items():
         path = PAGES.get(site["kind"], "/")
+        begin = time.monotonic()
         found[name] = ask(site["port"], path)
+        if took is not None and found[name][0] == "works":
+            took[name] = int((time.monotonic() - begin) * 1e6)
         if found[name][0] != "works":               # one slow moment is no news
             time.sleep(AGAIN)
             found[name] = ask(site["port"], path)
     return found
 
 
-def keep(look):
+def keep(look, every=EVERY):
     """Call look() again and again beside the server.  A look that fails does not end it."""
     def run():
         while True:
@@ -51,5 +57,5 @@ def keep(look):
                 look()
             except Exception as why:                # the next look may go well, and the town goes on without this one
                 print(f"watch: {why!r}", file=sys.stderr, flush=True)
-            time.sleep(EVERY)
+            time.sleep(every)
     threading.Thread(target=run, daemon=True).start()

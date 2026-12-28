@@ -25,7 +25,7 @@ curl 'http://127.0.0.1:8214/control/bot/events?format=json&since=41&wait=15'
 |---|---|
 | `n` | Its number. Numbers only grow; some are missing. |
 | `at` | When it happened, or happened last, in Unix seconds. |
-| `from` | The source: `desk`, `units`, `sites`. |
+| `from` | The source: `desk`, `units`, `sites`, `town`, `meter`, `duels`. |
 | `who` | The name of the unit, `null` when no unit did it. |
 | `thing` | What it is about when that is no unit, like a site. |
 | `what` | What happened, see below. |
@@ -42,6 +42,8 @@ source and a `what` that it does not know.
 | `desk` | the moves of the journal ([debug.md](debug.md)): `step`, `take`, `back`, `send`, `add`, `ask`, `accept`, `refuse`. A note between two units is no event. |
 | `units` | `start` with `why`: `task`, `schedule`, `owner`, `event`; `stop` with `why`: `done`, `owner`, `limit`, `failed`, `silent` |
 | `sites` | a state as in the map of the town: `works`, `starts`, `trouble`, `off`, `nodata`. `works` with the kind `again` ends a `bad`; `off` with the kind `removed` is no failure. |
+| `town` | `starts`: the town was started; `version` with the new version of FreeUnit as `kind` |
+| `meter` | `grows`: a part takes much more than usual; `settles`: no longer ([meter.md](meter.md)) |
 
 `units` has what is known of the units in this answer: `kind` (`agent`,
 `person`, `script`, `wasm`), `runs` (`browser`, `computer`, `cloud`), `of` (whose

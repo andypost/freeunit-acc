@@ -22,6 +22,7 @@ python3 play/play.py          # opens http://127.0.0.1:8230/
 | `hall_page.py` | the pages of the town hall; its rules are in `../desk/hall.py` |
 | `post_page.py` | the page of the personal letters for the owner; its rules are in `../desk/post.py` |
 | `money_page.py` | what the units spent today and the limit of a day; its rules are in `../desk/spend.py` |
+| `meter.py`, `meter_page.py` | what each part of the town takes and what grows: `../docs/meter.md` |
 | `pulse.py` | reads who does what in another town |
 | `news.py` | the morning news, counted from the events of the town |
 | `duel.py` | two models do one task, the player reads the answers without names and chooses |

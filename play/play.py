@@ -36,6 +36,8 @@ import desk  # noqa: E402
 import duel  # noqa: E402
 import hall  # noqa: E402
 import hall_page  # noqa: E402
+import meter  # noqa: E402
+import meter_page  # noqa: E402
 import post  # noqa: E402
 import post_page  # noqa: E402
 import money_page  # noqa: E402
@@ -43,6 +45,7 @@ import news  # noqa: E402
 import pulse  # noqa: E402
 import reputation  # noqa: E402
 import screen  # noqa: E402
+import series  # noqa: E402
 import weather  # noqa: E402
 import spend  # noqa: E402
 import think  # noqa: E402
@@ -121,6 +124,7 @@ class Game:
         if not desk.tasks():
             self.new_round()
         self.duels = duel.Duels(self.folder, BRAINS, save, Refused)
+        self.meter = meter.Meter(self.folder)
 
     # ---------- what the player does ----------
 
@@ -299,7 +303,14 @@ class Game:
     def look(self):
         """What the town sees now and then without being asked: its bots and its sites."""
         self.reap()
-        desk.events.states("sites", watch.sites(self.folder))
+        took = {}
+        desk.events.states("sites", watch.sites(self.folder, took))
+        self.meter.took = took
+
+    def keep(self):
+        """Look and measure from now on, beside the server."""
+        watch.keep(self.look)
+        watch.keep(self.meter.look, meter.EVERY)
 
     def stop(self, names):
         """Stop bots that run here.  A bot gives its task back; the rest is for one that could not."""
@@ -389,6 +400,18 @@ class Game:
                 "local": {b["name"] for b in found if os.path.exists(os.path.join(self.codes, b["name"]))},   # for the page only
                 "brains": [{"name": n, "run": run, "here": self.brain_here(n), "service": think.SERVICES.get(n, {}).get("title", "")} for n, run in BRAINS.items()],
                 "python": sys.version.split()[0], "news": self.news(opened)}
+
+    def measured(self, n, as_json):
+        """The page of all measurements, or of one row over time."""
+        if n is None:
+            found = series.read()
+            return meter_page.as_json(found, self.meter.version) if as_json else meter_page.overview(found)
+        if (found := series.history(n)) is None:
+            return None
+        if as_json:
+            return json.dumps({"format": "fu-meter/1", **found, "unit": series.UNIT[found["what"]]}, ensure_ascii=False) + "\n"
+        near = [e for source in ("town", "meter", "sites") for e in desk.events.read(source=source)["events"]]
+        return meter_page.one(found, (screen.event_line(e, day=True) for e in sorted(near, key=lambda e: -e["at"])))
 
     def act(self, path, form):
         """Do what the form says and return the address to go to, or None."""
@@ -554,6 +577,10 @@ class Game:
             text = self.letters(number("from", 0))
         elif method == "GET" and path == "/money":
             text = money_page.spending(spend.known())
+        elif method == "GET" and path == "/meter":
+            as_json = query.get("format") == "json"
+            text = self.measured(number("id", 0) if "id" in query else None, as_json)
+            kind = "application/json" if as_json and text else kind
         elif method == "GET" and path == "/play.js":
             with open(os.path.join(HERE, "play.js"), encoding="utf-8") as f:
                 text, kind = f.read(), "text/javascript"
@@ -593,7 +620,7 @@ def from_environment():
     os.umask(0o077)
     game = Game(env["FU_PLAY_FOLDER"], int(env.get("FU_PLAY_PORT", PORT)), env.get("FU_PLAY_PULSE", PULSE),
                 {"DB": env.get("CONTROL_BOT_DB"), "JOBS": env.get("DESK_JOBS"), "TASKS": env.get("DESK_TASKS")})
-    watch.keep(game.look)
+    game.keep()
     return game
 
 
@@ -636,7 +663,7 @@ def main(args):
         server, game = serve(a.folder, a.port, a.pulse)
     except OSError as why:
         sys.exit(f"play: port {a.port}: {why.strerror}. Is the game open already? Else choose another one with --port")
-    watch.keep(game.look)
+    game.keep()
     print(f"Город открыт: http://127.0.0.1:{a.port}/\nЗакрыть: Ctrl+C", flush=True)
     if not a.no_browser:
         threading.Thread(target=webbrowser.open, args=(f"http://127.0.0.1:{a.port}/",), daemon=True).start()

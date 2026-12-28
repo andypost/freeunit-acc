@@ -18,6 +18,7 @@ VERBS = {"read": "читает", "search": "ищет", "run": "запускае�
 STYLE = ("body{font:17px/1.5 system-ui,sans-serif;max-width:42rem;margin:1.5rem auto;padding:0 1rem;overflow-wrap:anywhere}"
          ":root{color-scheme:light dark}h2{margin:2rem 0 .3rem;font-size:1.25rem}ul,ol{list-style:none;margin:.5rem 0;padding:0}"
          "li{padding:.4rem 0;border-top:1px solid #8886}li form{display:inline}"
+         "table{border-collapse:collapse;width:100%}th,td{padding:.4rem .5rem .4rem 0;border-top:1px solid #8886;text-align:left;vertical-align:top;font-weight:400}thead th{border:0}"
          "input,select,textarea,button{font:inherit;max-width:100%;padding:.4rem .6rem}"
          "input:not([type=checkbox]),select,textarea{display:block;width:100%;box-sizing:border-box;margin:.2rem 0 .8rem}"
          "button{min-height:44px;margin:.3rem .5rem .3rem 0}pre{white-space:pre-wrap;border:1px solid #8886;padding:.6rem}"
@@ -147,12 +148,16 @@ DUEL_STATES = {"running": "началась", "waits": "ждёт вашего в
 STOP = {"done": "закончил работу", "owner": "остановлен хозяином", "limit": "остановлен, лимит исчерпан", "failed": "упал", "silent": "пропал"}
 
 
-def event_line(ev):
-    """One event of the town: its last time, how often it came, and who or what."""
+def event_line(ev, day=False):
+    """One event of the town: its last time, how often it came, and who or what.  day: with the date."""
     what, kind, letter = ev["what"], ev.get("kind") or ev.get("why", ""), ev.get("letter")
     job = f", задание {ev['job']}" if ev.get("job") else ""
     if ev["from"] == "duels":
         name, text = f"дуэль {ev['thing'].removeprefix('duel-')}", DUEL_STATES.get(what, what)
+    elif ev["from"] == "town":
+        name, text = ev["thing"] if kind else "город", f"теперь версии {kind}" if kind else "запущен"
+    elif ev["from"] == "meter":
+        name, text = "замеры", ev.get("text") or "рост остановился: " + ev["thing"]
     elif "thing" in ev:
         name = "сайт " + ev["thing"] if ev["from"] == "sites" else ev["thing"]
         text = "убран из города" if kind == "removed" else ("снова " if kind == "again" else "") + SITE_STATES.get(what, what)
@@ -166,6 +171,7 @@ def event_line(ev):
                 **{k: f"{v} {ev.get('job', '')}" for k, v in {**HALL, **REQUESTS}.items()}}.get(what, what)
         text += f": {ev['text']}" if ev.get("text") else ""
     at, often = when({"times": 1, **ev})
+    at = time.strftime("%d.%m ", time.localtime(ev["at"])) + at if day else at
     return (f'<li><time datetime="{time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(ev["at"]))}">{at}</time>{often} '
             f'<strong>{e(name)}</strong> {"Поломка: " if ev.get("bad") else ""}{e(text)}</li>')
 
@@ -276,6 +282,7 @@ def home(state, chosen="", brain="", command=False, notice="", form=None):
 <p><a href="/hall">Ратуша</a>: юниты предлагают задачи и голосуют, выбираете вы. Открытых предложений: {state["proposals"]}.</p>
 <p><a href="/post">Личные письма</a>: людям и юнитам города, отдельно от заданий. Новых для вас: {state["post"]}.</p>
 <p><a href="/money">Расходы на платные модели</a>: сколько юниты потратили сегодня и дневной предел.</p>
+<p><a href="/meter">Замеры</a>: сколько памяти и места занимает город и что растёт.</p>
 <h2>Окружение</h2>
 <ul><li>Папка города: {e(state["folder"])}</li><li>Python {state["python"]}: есть</li>{env}</ul>
 <p>Этот город живёт только на вашем компьютере, а с FreeUnit Ops лишь читает открытую доску.
