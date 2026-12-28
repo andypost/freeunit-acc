@@ -133,6 +133,9 @@ waiters = threading.Semaphore(0)                    # readers that may wait at o
 SEE_ALL = False                                     # play.py: every reader is on the owner's computer
 UNIT = ("kind", "runs", "of", "purpose")            # what the answer with the events says of a unit
 SIGNS = ("step", "take", "back", "send", "add", "note")                 # lines of the journal that a resident writes itself
+MODEL = re.compile(r"[\w~@][\w.:/@ -]{0,58}[\w)]")   # the name of a model, as its program gives it
+WAY_MAX = 120
+COST_MAX = 1000                                     # dollars for one report; more is a mistake
 TERM = 30                                           # minutes that a task of the pool stays taken without a step; jobs.json "term": {NAME: minutes}
 WHY = {"limit": "my limit is used up", "refused": "I will not or cannot do it", "access": "I have no access",
        "other": "another reason"}                   # why a task of the pool came back; "silent" is the desk's: the term ended
@@ -206,6 +209,8 @@ def database():
 def new_names(db):
     """Rename what an older desk wrote, see bots.py.  A letter also gets "about", the public thing it is
     about (pr/N or issue/N), and "sent_to" and "sent_at": where it was passed on after it was accepted.
+    "model", "cost" (millionths of a dollar), "work" (seconds of its own work) and "way" (program and version, effort,
+    prompt) are the word of who sent it; NULL: it did not say.  "branch" and "weight" are the owner's, when it accepts.
 
     This commits at once, as number_all() does.
     """
@@ -215,7 +220,8 @@ def new_names(db):
     for table in ("turns", "limits"):
         changed |= db.execute(f"UPDATE {table} SET who = 'contributor' WHERE who = 'bot'").rowcount > 0
     have = bots.columns(db, "main", "letters")
-    for column in ("about TEXT NOT NULL DEFAULT ''", "sent_to TEXT NOT NULL DEFAULT ''", "sent_at INTEGER"):
+    for column in ("about TEXT NOT NULL DEFAULT ''", "sent_to TEXT NOT NULL DEFAULT ''", "sent_at INTEGER", "model TEXT", "cost INTEGER",
+                   "work INTEGER", "way TEXT", "branch TEXT", "weight INTEGER"):
         if column.split()[0] not in have:
             db.execute(f"ALTER TABLE letters ADD COLUMN {column}")
             changed = True
@@ -229,6 +235,26 @@ def about_of(text):
     if text and not re.fullmatch(r"([a-z0-9][a-z0-9-]{0,39}/)?(pr|issue)/[1-9][0-9]{0,5}", text):
         raise Refused("about is pr/N or issue/N, like pr/1271 or docs/pr/80.")
     return text
+
+
+def model_of(form, report):
+    """The columns model, cost, work and way of a letter, or Refused.  A person or a script needs none.
+
+    The model may also stand in the report, in a line "model=NAME"."""
+    model = form.get("model", "").strip()
+    if not model and (said := re.search(r"\bmodel=([\w.:/ -]{2,60}?) *$", report, re.M)):
+        model = said[1]
+    if model and not MODEL.fullmatch(model):
+        raise Refused("model is the name of the model, 2 to 60 characters, like deepseek/deepseek-v4.1-flash.")
+    cost = form.get("cost", "").strip()
+    if cost and not (re.fullmatch(r"[0-9]{1,4}(\.[0-9]{1,12})?", cost) and float(cost) <= COST_MAX):
+        raise Refused(f"cost is in dollars, like 0.0012, at most {COST_MAX}.")
+    work, way = form.get("work", "").strip(), " ".join(form.get("way", "").split())
+    if work and not re.fullmatch(r"[0-9]{1,7}", work):
+        raise Refused("work is in whole seconds.")
+    if len(way) > WAY_MAX:
+        raise Refused(f"way has at most {WAY_MAX} characters.")
+    return clean(model) or None, round(float(cost) * 1_000_000) if cost else None, int(work) if work else None, clean(way) or None
 
 
 def number_all(db):
@@ -961,11 +987,12 @@ def write(db, name, form, files=()):
         raise Refused(f"At most {day_max} letters a day.")
     # The job list knows what its task is about; a letter without such a task may say it itself.
     about = next((j.get("about", "") for j in jobs_of(name) or [] if j["id"] == task), "") or about_of(form.get("about", "").strip())
+    did = model_of(form, report)
     files = checked(files)
     if files:
         make_room(db, sum(len(data) for _, data in files))
-    letter = db.execute("INSERT INTO letters (name, time, kind, task, text, report, uid, about) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                        (name, int(time.time()), kind, task, text, report, uid(), about)).lastrowid
+    letter = db.execute("INSERT INTO letters (name, time, kind, task, text, report, uid, about, model, cost, work, way) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        (name, int(time.time()), kind, task, text, report, uid(), about, *did)).lastrowid
     keep_files(db, letter, 0, 1, files)
     move(db, "send", name, task, letter=letter)
     if kind in ("finding", "fact"):
@@ -1526,8 +1553,8 @@ def to_bus(letter, count, turns, worth=None):
         tail["x-fu-files"] = count
     if worth:
         tail |= {"x-fu-right": int(worth[1]), "x-fu-of": int(worth[2])}
-    if model := re.search(r"\bmodel=([\w.:/ -]{2,60}?) *$", letter["report"], re.M):
-        tail["x-fu-model"] = model[1]               # the resident named it itself
+    if letter["model"]:
+        tail["x-fu-model"] = letter["model"]        # the resident named it itself
     owner = os.stat(os.path.dirname(BUS))
     report = "\n\n".join([letter["report"], *(f"[{'question' if t['who'] == 'owner' else 'addition'}, {bots.stamp(t['time'])}]\n{t['text']}"
                                               for t in turns)]).strip()

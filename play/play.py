@@ -33,8 +33,10 @@ sys.path[1:1] = [HERE, os.path.join(HERE, "..", "desk")]
 import bot  # noqa: E402
 import bots  # noqa: E402
 import desk  # noqa: E402
+import duel  # noqa: E402
 import news  # noqa: E402
 import pulse  # noqa: E402
+import reputation  # noqa: E402
 import screen  # noqa: E402
 import watch  # noqa: E402
 
@@ -105,6 +107,7 @@ class Game:
             save(desk.TASKS, {"tasks": []})
         if not desk.tasks():
             self.new_round()
+        self.duels = duel.Duels(self.folder, BRAINS, save, Refused)
 
     # ---------- what the player does ----------
 
@@ -223,11 +226,13 @@ class Game:
     def runs(self, name):
         return name in self.running and self.running[name].poll() is None
 
-    def settle(self, number, good):
-        """The player reads a report.  Accepted: it stays closed.  Sent back: the task is free again."""
+    def settle(self, number, good, branch=None, weight=None):
+        """The player reads a report.  Accepted: it stays closed.  Sent back: the task is free again.
+
+        branch and weight: what it is about and how hard it was, for the reputation of the unit."""
         with closing(desk.database()) as db:
-            letter = db.execute("UPDATE letters SET state = ? WHERE id = ? AND state = 'waiting' RETURNING *",
-                                ("accepted" if good else "refused", number)).fetchone()
+            letter = db.execute("UPDATE letters SET state = ?, branch = ?, weight = ? WHERE id = ? AND state = 'waiting' RETURNING *",
+                                ("accepted" if good else "refused", branch, weight if good else None, number)).fetchone()
             if letter is None:
                 raise Refused("На этот отчёт уже ответили.")
             desk.move(db, "accept" if good else "refuse", letter["name"], letter["task"], letter=number)
@@ -270,13 +275,15 @@ class Game:
                           "task": task, "sent": sent.get(name, 0), "runs": self.runs(name), "command": shlex.join(self.command(name))})
         found.sort(key=lambda b: ("works", "ready", "lost", "new", "away").index(b["state"]))
         return {"folder": self.folder, "bots": found, "tasks": [t for t in tasks if t["state"] != "done"] + [t for t in reversed(tasks) if t["state"] == "done"],
-                "ops": self.pulse.now(), "sites": desk.events.read(source="sites")["events"][::-1], "moves": moves[:SHOWN], "more": len(moves) > SHOWN, "examples": any(map(self.runs, EXAMPLES)),
+                "duels": self.duels.waiting(), "ops": self.pulse.now(), "sites": desk.events.read(source="sites")["events"][::-1], "moves": moves[:SHOWN], "more": len(moves) > SHOWN, "examples": any(map(self.runs, EXAMPLES)),
                 "local": {b["name"] for b in found if os.path.exists(os.path.join(self.codes, b["name"]))},   # for the page only
                 "brains": [{"name": n, "run": run, "here": shutil.which(n) is not None} for n, run in BRAINS.items()],
                 "python": sys.version.split()[0], "news": self.news(opened)}
 
     def act(self, path, form):
         """Do what the form says and return the address to go to, or None."""
+        if path.startswith("/duel"):
+            return self.duels.post(path, form)
         if path == "/bots":
             name = form.get("name", "").strip().lower()
             if form.get("how") == "here":
@@ -304,7 +311,9 @@ class Game:
             self.stop([form.get("name", "")])
             return "/#now"
         if path == "/letter" and re.fullmatch(r"[0-9]{1,9}", form.get("id", "")) and form.get("good") in ("0", "1"):
-            self.settle(int(form["id"]), form["good"] == "1")
+            branch, weight = form.get("branch", ""), form.get("weight", "")
+            self.settle(int(form["id"]), form["good"] == "1", branch if branch in reputation.BRANCHES else None,
+                        int(weight) if weight in reputation.WEIGHTS else None)
             return "/#now"
         return None
 
@@ -312,7 +321,16 @@ class Game:
         with closing(desk.database()) as db:
             r = db.execute("SELECT * FROM letters WHERE id = ?", (number,)).fetchone()
             db.execute("COMMIT")
-        return r and screen.letter(r, desk.tasks().get(r["task"], {}).get("title", r["task"]), part)
+        return r and screen.letter(r, desk.tasks().get(r["task"], {}).get("title", r["task"]), part,
+                                   reputation.judge(r["id"]) if r["state"] == "waiting" else "")
+
+    def reputation(self, form):
+        found = reputation.count(self.duels.decided())
+        if form == "trust":
+            return json.dumps(reputation.trust(found), ensure_ascii=False), "application/json"
+        if form == "json":
+            return json.dumps(reputation.fitting(found, "models", "units"), ensure_ascii=False), "application/json"
+        return reputation.page(found), "text/html"
 
     # ---------- HTTP ----------
 
@@ -348,7 +366,8 @@ class Game:
                 except ValueError:
                     status, text = "400 Bad Request", screen.page("Не вышло", "<p>Не получилось прочитать форму.</p>")
                 except Refused as why:
-                    status, text = "422 Unprocessable Content", screen.home(self.state(), notice=str(why)[:300], form=form)
+                    status, text = "422 Unprocessable Content", (
+                        self.duels.sorry(path, form, str(why)[:300]) if path.startswith("/duel") else screen.home(self.state(), notice=str(why)[:300], form=form))
         elif method == "GET" and path == "/":
             text = screen.home(self.state(number("before", 0), opened), query.get("bot", ""), query.get("brain", ""), query.get("how") == "terminal")
         elif method == "GET" and path == "/state":
@@ -364,6 +383,10 @@ class Game:
                 text, kind = f.read(), "text/javascript"
         elif method == "GET" and (found := re.fullmatch(r"/letter/([0-9]{1,9})", path)):
             text = self.letter(int(found[1]), number("part", 1))
+        elif method == "GET" and path == "/reputation":
+            text, kind = self.reputation(query.get("format"))
+        elif method == "GET" and path.startswith("/duel"):
+            text, kind = self.duels.get(path, query) or (None, kind)
         if text is None:
             status, text = "404 Not Found", screen.page("Такой страницы нет", '<p><a href="/">В город</a></p>')
         body = text.encode()
@@ -443,6 +466,7 @@ def main(args):
     except KeyboardInterrupt:
         print("\nГород закрыт. Юниты и задания остались в " + game.folder)
     finally:
+        game.duels.close()
         game.stop(list(game.running))
 
 

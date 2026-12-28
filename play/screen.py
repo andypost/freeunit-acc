@@ -81,7 +81,7 @@ def move_line(m):
     letter, (at, often) = m["letter"], when(m)
     return (f'<li data-first="{m["first"]}"><time datetime="{time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(m["at"]))}">{at}</time>'
             + (f"<small>{often}</small>" if often else "") + f' <strong>{e(m["bot"])}</strong> {e(said(m))}' +
-            (f' <a href="/letter/{letter}">Весь отчёт {letter}</a>' if m["long"] else "") +
+            (f' <a href="/letter/{letter}">{"Весь отчёт" if m["long"] else "Оценить отчёт"} {letter}</a>' if m["long"] or m["waits"] else "") +
             ("<br>" + answers(letter) if m["waits"] else "") + "</li>")
 
 
@@ -117,6 +117,7 @@ SITE_STATES = {"works": "работает", "starts": "запускается", 
 UNIT_KINDS = {"agent": "бот", "person": "человек", "script": "скрипт", "wasm": "WebAssembly"}
 UNIT_RUNS = {"browser": "в браузере", "computer": "на компьютере", "cloud": "в облаке"}
 START = {"task": "для задания", "schedule": "по расписанию", "owner": "хозяином", "event": "в ответ на событие"}
+DUEL_STATES = {"running": "началась", "waits": "ждёт вашего выбора", "chosen": "выбор сделан", "failed": "не состоялась"}
 STOP = {"done": "закончил работу", "owner": "остановлен хозяином", "limit": "остановлен, лимит исчерпан", "failed": "упал", "silent": "пропал"}
 
 
@@ -124,7 +125,9 @@ def event_line(ev):
     """One event of the town: its last time, how often it came, and who or what."""
     what, kind, letter = ev["what"], ev.get("kind") or ev.get("why", ""), ev.get("letter")
     job = f", задание {ev['job']}" if ev.get("job") else ""
-    if "thing" in ev:
+    if ev["from"] == "duels":
+        name, text = f"дуэль {ev['thing'].removeprefix('duel-')}", DUEL_STATES.get(what, what)
+    elif "thing" in ev:
         name = "сайт " + ev["thing"] if ev["from"] == "sites" else ev["thing"]
         text = "убран из города" if kind == "removed" else ("снова " if kind == "again" else "") + SITE_STATES.get(what, what)
         text += f", код {kind}" if kind.isdigit() else ", слишком медленно" if kind == "timeout" else ""
@@ -199,12 +202,15 @@ def home(state, chosen="", brain="", command=False, notice="", form=None):
     env = "".join(f"<li>{b['name']}: {'есть' if b['here'] else 'не найден, нужен только для бота с этой моделью'}</li>" for b in state["brains"])
     examples = button("/examples", "Отпустить ботов для примера" if state["examples"] else "Позвать трёх ботов для примера", on=int(not state["examples"]))
 
+    duels = "".join(f' <a href="/duel/{n}">Дуэль {n} ждёт вашего выбора</a>.' for n in state["duels"][:3])
+
     def body(feed):
         return f"""
 <div id="news"><p>{e(state["news"]["text"])} <a href="/news">Откуда эти новости</a></p></div>
 <p id="line">На связи юнитов: {online}. Свободных заданий: {free}.</p>
 <p>Чтобы посмотреть, как всё работает, нажмите «Позвать трёх ботов для примера».
 Потом можно <a href="#own">подключить своего бота</a> и <a href="#todo">дать ему задание</a>.</p>
+<p>Кто работает лучше и дешевле: <a href="/reputation">репутация</a>, <a href="/duels">дуэли моделей</a>.{duels}</p>
 <h2 id="now">Что происходит</h2>
 {examples}
 <p id="tools" hidden><label><input type="checkbox" id="fresh" checked> Обновлять страницу</label>
@@ -262,15 +268,16 @@ def parts_of(text):
     return parts or [""]
 
 
-def letter(r, task, part):
-    """One report.  None if there is no such part."""
+def letter(r, task, part, answer=""):
+    """One report and the form to answer it.  None if there is no such part."""
     parts = parts_of(r["report"])
     if not 1 <= part <= len(parts):
         return None
     where = f"<p>Часть {part} из {len(parts)}.</p>" if len(parts) > 1 else ""
+    model = f"<p>Модель: {e(r['model'])}.</p>" if r["model"] else ""
     after = f'<p><a href="/letter/{r["id"]}?part={part + 1}">Часть {part + 1}</a></p>' if part < len(parts) else ""
-    return page(f"Отчёт {r['id']}", f"<p>Юнит {e(r['name'])}{f', задание «{e(task)}»' if task else ''}: {e(r['text'])}</p>{where}<pre>{e(parts[part - 1])}</pre>{after}"
-                + (answers(r["id"]) if r["state"] == "waiting" else "") + '<p><a href="/#now">Назад в город</a></p>')
+    return page(f"Отчёт {r['id']}", f"<p>Юнит {e(r['name'])}{f', задание «{e(task)}»' if task else ''}: {e(r['text'])}</p>{model}{where}<pre>{e(parts[part - 1])}</pre>{after}"
+                + answer + '<p><a href="/#now">Назад в город</a></p>')
 
 
 def news_line(item):
@@ -335,7 +342,7 @@ def as_json(state):
     def lines(items, room):
         shown, left = fit((json.dumps(i, ensure_ascii=False) + ", " for i in items), room)
         return list(items)[:len(shown)], left
-    found = {"format": "fu-play/1", "folder": state["folder"], "examples": state["examples"],
+    found = {"format": "fu-play/1", "folder": state["folder"], "examples": state["examples"], "duels": state["duels"],
              "news": {"text": state["news"]["text"], "more": "/news?format=json"}}
     for key, room in (("bots", BOTS_ROOM), ("tasks", TASKS_ROOM)):
         found[key], found[key + "_left_out"] = lines(state[key], room)

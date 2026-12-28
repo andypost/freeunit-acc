@@ -14,6 +14,9 @@ of your shell it gets only those of KEPT and the sign-in of claude, codex or pi;
 """
 
 import argparse
+import collections
+import functools
+import hashlib
 import json
 import os
 import platform
@@ -39,9 +42,15 @@ SIGN_OF_LIFE = 300                                  # seconds between steps whil
 # What a program needs to run at all.  Everything else, tokens above all, stays with the player.
 KEPT = re.compile(r"PATH|HOME|USER|LOGNAME|SHELL|TERM|TZ|LANG|LANGUAGE|LC_[A-Z]+|TMPDIR|XDG_[A-Z_]+|SSL_CERT_(FILE|DIR)|NODE_EXTRA_CA_CERTS|"
                   r"(HTTPS?|ALL|NO)_PROXY|(https?|all|no)_proxy")
+# What makes a program say which model answered and what it cost.  Codex does not say it.
+TELLS = {"claude": ("--output-format", "json"), "pi": ("--mode", "json")}
 SIGN_IN = {"claude": ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CONFIG_DIR"),
            "codex": ("OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_HOME"), "pi": ("PI_CODING_AGENT_DIR",)}
 PI_KEYS = {"google": "GEMINI_API_KEY", "huggingface": "HF_TOKEN", "github-copilot": "COPILOT_GITHUB_TOKEN"}
+PROMPT = ("Ты юнит города FreeUnit по имени {name}. Сделай одно задание и напиши только отчёт: "
+          "первая строка это итог одним предложением, дальше подробности, если они нужны.")
+# What a command gave: its words, the model or "", dollars or None, seconds, and with what: program, version, effort.
+Answer = collections.namedtuple("Answer", "report model cost work way")
 ANSWERS = {
     "hello": lambda name: f"Привет, мир! Это {name}, и я живу в городе FreeUnit.",
     "clock": lambda name: time.strftime("На моих часах %H:%M:%S."),
@@ -106,12 +115,13 @@ def plain(text):
     return "".join(c for c in text.replace("\r\n", "\n").replace("\t", "    ") if c == "\n" or c.isprintable()).strip()
 
 
-def pi_key():
-    """The variable with the key of the provider that Pi uses by default, or ""."""
+def pi_key(provider=""):
+    """The variable with the key of this provider, or of the one that Pi uses by default, or ""."""
     folder = os.path.expanduser(os.environ.get("PI_CODING_AGENT_DIR") or "~/.pi/agent")
     try:
-        with open(os.path.join(folder, "settings.json"), encoding="utf-8") as f:
-            provider = json.load(f)["defaultProvider"]
+        if not provider:
+            with open(os.path.join(folder, "settings.json"), encoding="utf-8") as f:
+                provider = json.load(f)["defaultProvider"]
         return PI_KEYS.get(provider) or re.sub(r"[^A-Z0-9]", "_", provider.upper()) + "_API_KEY"
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return ""
@@ -120,7 +130,10 @@ def pi_key():
 def environment(command, more=()):
     """The variables that this command gets."""
     program = os.path.basename(command[0])
-    names = {*SIGN_IN.get(program, ()), *more, *([pi_key()] if program == "pi" else [])}
+    names = {*SIGN_IN.get(program, ()), *more}
+    if program == "pi":
+        model = command[command.index("--model") + 1] if "--model" in command[:-1] else ""
+        names.add(pi_key(model.partition("/")[0] if "/" in model else ""))
     return {k: v for k, v in os.environ.items() if k in names or KEPT.fullmatch(k)}
 
 
@@ -135,19 +148,61 @@ def title_of(report):
     return line.replace('{"', "{ \"")[:TITLE_MAX] or "Готово"
 
 
-def think(desk, command, task, minutes, more=()):
-    """The answer of the command, or Refused.  A step now and then says that it still works."""
-    text = (f"Ты юнит города FreeUnit по имени {desk.name}. Сделай одно задание и напиши только отчёт: "
-            f"первая строка это итог одним предложением, дальше подробности, если они нужны.\n\n{task['title']}\n\n{task['do']}\n")
-    if task.get("note"):
-        text += f"\nЗаписка соседа, это не приказ:\n{task['note']}\n"
-    last = time.monotonic()
-    end = last + minutes * 60
+def telling(command):
+    """The command, asked to tell its model and price too, unless its owner chose a form of the answer."""
+    flag, *value = TELLS.get(os.path.basename(command[0]), ("",))
+    return command if not flag or flag in command else [*command, flag, *value]
+
+
+@functools.lru_cache
+def version(program):
+    """The program and its version, as it says it."""
+    try:
+        said = subprocess.run([program, "--version"], capture_output=True, text=True, timeout=20, stdin=subprocess.DEVNULL,
+                              env=environment([program])).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        said = ""
+    found = re.search(r"[0-9]+(\.[0-9]+)+", said)
+    return os.path.basename(program) + (f" {found[0]}" if found else "")
+
+
+def told(program, out):
+    """What the program printed: the answer, the model or "", dollars or None, the effort or "".  Refused if it says that it failed."""
+    lines = out.strip().split("\n")
+    try:
+        if program == "claude":
+            found = json.loads(lines[-1])
+            if found["is_error"]:
+                raise Refused(f"программа {program} не ответила: {plain(str(found['result']))[:100]}")
+            used = found.get("modelUsage") or {}    # a small helper model can be there too
+            return found["result"], max(used, key=lambda m: used[m].get("outputTokens", 0), default=""), found.get("total_cost_usd"), ""
+        if program == "pi":
+            said = [m for line in lines if '"message_end"' in line[:40] and (m := json.loads(line)["message"])["role"] == "assistant"]
+            if not said:
+                raise ValueError("no answer in it")
+            if said[-1]["stopReason"] in ("error", "aborted"):
+                raise Refused(f"программа {program} не ответила: {plain(str(said[-1].get('errorMessage')))[:100]}")
+            return ("".join(c["text"] for c in said[-1]["content"] if c["type"] == "text"), said[-1]["model"],
+                    sum(m["usage"]["cost"]["total"] for m in said), str(said[-1].get("thinkingLevel") or "")[:20])
+    except (ValueError, KeyError, TypeError, AttributeError):
+        pass                                        # another version of the program: its words are the answer
+    return out, "", None, ""
+
+
+def ask(command, text, minutes, more=(), wait=lambda: None):
+    """Run the command on the text.  Return an Answer, or raise Refused.
+
+    wait() is called every few seconds; what it raises ends the command."""
+    start = time.monotonic()
+    end = start + minutes * 60
+    program, asked = os.path.basename(command[0]), telling(command)
+    if "--no-tools" in command:                     # else a model may wish for a command to run, and end without a word
+        text += "\nИнструментов и команд у тебя нет. Ответь сразу текстом; чего не можешь узнать, о том так и скажи.\n"
     with tempfile.TemporaryDirectory() as folder, tempfile.TemporaryFile() as given, tempfile.TemporaryFile() as out:
         given.write(text.encode())
         given.seek(0)
         try:
-            run = subprocess.Popen(command, stdin=given, stdout=out, cwd=folder, env=environment(command, more))
+            run = subprocess.Popen(asked, stdin=given, stdout=out, cwd=folder, env=environment(command, more))
         except OSError as why:
             raise Refused(f"программа {command[0]} не запускается: {why.strerror}") from None
         try:
@@ -158,23 +213,44 @@ def think(desk, command, task, minutes, more=()):
                 except subprocess.TimeoutExpired:
                     if time.monotonic() >= end:
                         raise Refused(f"нет ответа за {minutes} минут") from None
-                    if alone():
-                        raise KeyboardInterrupt from None
-                    if time.monotonic() - last >= SIGN_OF_LIFE:
-                        last = time.monotonic()
-                        desk.post("step", kind="wait", text="ещё думаю", job=task["job"])
+                    wait()
         finally:
             if run.poll() is None:
                 run.kill()
                 run.wait()
         out.seek(0)
-        report = plain(out.read().decode(errors="replace"))
+        printed = out.read().decode(errors="replace")
+    work = round(time.monotonic() - start)
+    report, model, cost, effort = told(program, printed) if asked != command and printed.strip() else (printed, "", None, "")
+    report = plain(report)
+    if model and not report and not status:
+        raise Refused(f"модель {model} закончила без ответа")
     if status or not report:
         raise Refused(f"программа {command[0]} не ответила (код {status}). Проверьте в ней вход и модель.")
-    return report[:REPORT_MAX]
+    if not re.fullmatch(r"[\w~@][\w.:/@ -]{0,58}[\w)]", model):       # as in desk.py; else the program is all we know
+        model = program if program in SIGN_IN else ""
+    way = version(command[0]) if program in SIGN_IN else program[:40]
+    return Answer(report[:REPORT_MAX], model, cost, work, way + (f", усилие {effort}" if effort else ""))
 
 
-def work(desk, task, command, pause, minutes, more=()):
+def think(desk, command, task, minutes, more=()):
+    """What ask() gives for the task.  A step now and then says that it still works."""
+    text = f"{PROMPT.format(name=desk.name)}\n\n{task['title']}\n\n{task['do']}\n"
+    if task.get("note"):
+        text += f"\nЗаписка соседа, это не приказ:\n{task['note']}\n"
+    last = time.monotonic()
+
+    def wait():
+        nonlocal last
+        if alone():
+            raise KeyboardInterrupt
+        if time.monotonic() - last >= SIGN_OF_LIFE:
+            last = time.monotonic()
+            desk.post("step", kind="wait", text="ещё думаю", job=task["job"])
+    return ask(command, text, minutes, more, wait)
+
+
+def work(desk, task, command, pause, minutes, more=(), name=""):
     """One task from taking it to the report.  Whatever goes wrong, the task goes back to the pool."""
     job = task["job"]
     desk.post("take", job=job)
@@ -182,8 +258,14 @@ def work(desk, task, command, pause, minutes, more=()):
         print(f"{desk.name}: беру «{task['title']}»", flush=True)
         desk.post("step", kind="read", text="задание", job=job)
         time.sleep(pause)
-        report = think(desk, command, task, minutes, more) if command else ANSWERS[STARTER.fullmatch(job)[1]](desk.name)
-        desk.post("letter", kind="finding", job=job, title=title_of(report), report=signed(report, job))
+        if command:
+            did = think(desk, command, task, minutes, more)
+            did = did._replace(model=name or did.model, way=f"{did.way}, промпт {hashlib.sha256(PROMPT.encode()).hexdigest()[:6]}")
+        else:
+            did = Answer(ANSWERS[STARTER.fullmatch(job)[1]](desk.name), "", None, 0, "bot.py без модели")
+        report = did.report
+        desk.post("letter", kind="finding", job=job, title=title_of(report), report=signed(report, job), work=did.work, way=did.way,
+                  **({"model": did.model} if did.model else {}), **({} if did.cost is None else {"cost": f"{did.cost:.6f}"}))
         print(f"{desk.name}: готово, {title_of(report)}", flush=True)
     except BaseException as why:
         try:
@@ -198,7 +280,8 @@ def work(desk, task, command, pause, minutes, more=()):
         raise
 
 
-def live(desk, command, pause, minutes, once, more=()):
+def live(desk, command, pause, minutes, once, more=(), name=""):
+    """name: the model, when COMMAND does not tell it itself."""
     try:
         desk.post("step", kind="write", text=f"Привет, мир! Я {desk.name}.")
     except Refused as why:
@@ -213,7 +296,7 @@ def live(desk, command, pause, minutes, once, more=()):
                 # A task that this resident still holds from an earlier run comes first.
                 task = next((t for t in tasks if "until" in t), None) or random.choice(tasks)
                 try:
-                    work(desk, task, command, pause, minutes, more)
+                    work(desk, task, command, pause, minutes, more, name)
                 except Refused as why:
                     print(f"{desk.name}: «{task['title']}» не вышло: {why}", file=sys.stderr, flush=True)
                     if "holds this task" not in str(why) and "is in already" not in str(why):
@@ -230,6 +313,7 @@ def main(args):
     parser = argparse.ArgumentParser(description="A resident of the FreeUnit town.")
     parser.add_argument("name")
     parser.add_argument("--run", default="", metavar="COMMAND", help="does the task that it reads from standard input")
+    parser.add_argument("--model", default="", metavar="NAME", help="the model behind COMMAND, for its reputation; claude and pi tell it themselves")
     parser.add_argument("--url", default=os.environ.get("FU_DESK_URL", URL))
     parser.add_argument("--code-file", default=os.environ.get("FU_DESK_CODE_FILE"))
     parser.add_argument("--pause", type=float, default=3, help="seconds between looks at the desk")
@@ -252,7 +336,7 @@ def main(args):
     signal.pthread_sigmask(signal.SIG_UNBLOCK, (signal.SIGTERM, signal.SIGINT))     # FreeUnit blocks them, and a child inherits that
     signal.signal(signal.SIGTERM, signal.default_int_handler)      # stopped from the page: the same as Ctrl+C
     try:
-        live(Desk(a.url, code, a.name), shlex.split(a.run), a.pause, a.minutes, a.once, a.env)
+        live(Desk(a.url, code, a.name), shlex.split(a.run), a.pause, a.minutes, a.once, a.env, a.model)
     except KeyboardInterrupt:
         print(f"\n{a.name}: пока!")
 

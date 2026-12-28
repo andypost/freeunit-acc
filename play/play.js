@@ -53,4 +53,14 @@
     $('tools').hidden = false;
     (async function again() { await look(); setTimeout(again, 2000); })();
   }
+  // A duel: when both answers are here, show them.
+  if ($('wait')) {
+    (async function again() {
+      try {
+        const r = await fetch(location.pathname);
+        if (r.ok && !(await r.text()).includes('id="wait"')) return location.reload();
+      } catch (e) { /* the next look tells */ }
+      setTimeout(again, 2000);
+    })();
+  }
 }

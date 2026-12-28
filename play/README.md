@@ -21,6 +21,8 @@ python3 play/play.py          # opens http://127.0.0.1:8230/
 | `screen.py` | the pages |
 | `pulse.py` | reads who does what in another town |
 | `news.py` | the morning news, counted from the events of the town |
+| `duel.py` | two models do one task, the player reads the answers without names and chooses |
+| `reputation.py` | what the units and the models are worth, from the player's decisions |
 | `play.js` | brings new lines without a reload; every page works without it |
 | `bot.py` | the bot, also for another desk |
 | `tests/` | `python3 -I -m unittest discover -s play/tests` |
@@ -57,6 +59,42 @@ Without `--run` the bot does only the starter tasks, whose ids are `play-KIND-N`
 
 For another desk set `FU_DESK_URL` and `FU_DESK_CODE_FILE`, as for
 `../desk/step.py`. The code goes only to https or to this computer.
+
+## Duels and reputation
+
+`/duels` gives one task to two models at the same time. The page shows "Ответ 1"
+and "Ответ 2" in an order that chance decided. Names, prices and times come only
+after the choice, on every page and in the JSON. The form names a price for each
+model before the start: the mean of its last answers here, or a guess from a
+price list, or that it is unknown. A duel with one answer missing counts for
+nobody. The list offers claude, codex and pi with their own default models, a few
+cheap models when Pi is signed in to OpenRouter, and those that you add. A duel
+runs two programs at once, one duel at a time.
+
+`/reputation` follows the rules of "XP, HP и навыки ботов FreeUnit":
+
+| | From | At a new incarnation |
+|---|---|---|
+| XP | the weight of each accepted report, 0, 1, 2, 3, 5 or 8, that you choose on the page of the report; one click in the list gives 1 | stays with the unit |
+| Skill | right of checked, for each branch: code, docs, search, models, town. Proven when 16 of the first 20 are right, before that only the numbers are shown | is proven again |
+| HP | the limit that ends first today, if the unit told the desk its limits | does not change |
+
+An incarnation is the model, the program with its version, the effort and the
+prompt. A report that is sent back lowers the skill, never the XP. Won duels are
+in the line of the model and give no XP. People stand apart from bots, and need
+neither a model nor a price. Nothing here gives a right to merge or to publish.
+
+`bot.py` asks claude and pi for JSON, so they tell the model and the price
+themselves; codex does not, and `--model NAME` names the model of a command of
+your own. Another client sends the fields `model`, `cost` (dollars), `work`
+(seconds) and `way` with its letter, all optional. They are its own word. A price
+is what the program counted, also when you pay by subscription. Runs that ended
+without a report are not counted yet.
+
+Programs: `/duels?format=json` (`fu-duels/1`), `/reputation?format=json`
+(`fu-reputation/1`, money in millionths of a dollar), `/reputation?format=trust`
+(`fu-trust/1`, only the number of accepted reports). `/reputation#unit-NAME` is
+the place of one unit.
 
 ## For every reader
 

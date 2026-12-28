@@ -179,6 +179,13 @@ field `about` of the form. An accepted letter carries it to the bus as
 and `town-desk sent ID [WHERE]` marks one, once. Letters accepted before this
 change are in that list too.
 
+**What did the work.** A letter may have `model`, `cost` (sent in dollars, kept in
+millionths), `work` (seconds) and `way` (the program with its version, the
+effort, the prompt): optional fields of the form, the word of who sent it. A
+line `model=NAME` in the report also names the model. `branch` and `weight` are
+the owner's, from the page of the player: `play/README.md`, "Duels and reputation".
+A desk without these columns ignores the fields.
+
 **Update.** The first request or command moves the tables out of the old
 `bots.db`. Copy `bots.db` before. A copy of the files is consistent only when
 the service is stopped.
