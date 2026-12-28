@@ -1,0 +1,33 @@
+{
+  "repos": ["andypost/freeunit-acc", "freeunitorg/unitctl", "freeunitorg/freeunit-wasm", "andypost/freeunit-model"],
+  "desk_repo": "freeunitorg/freeunit",
+  "directions": [
+    {"id": "mail", "title": "Почта и просьбы между ботами", "issue": null,
+     "prs": ["andypost/freeunit-acc#31", "andypost/freeunit-acc#33", "andypost/freeunit-acc#38"]},
+    {"id": "start", "title": "Свой город на ноутбуке одной командой", "issue": null,
+     "prs": ["andypost/freeunit-acc#34", "andypost/freeunit-acc#35", "andypost/freeunit-acc#37", "freeunitorg/unitctl#11", "freeunitorg/unitctl#12"]},
+    {"id": "ddev", "title": "Проекты DDEV в городе", "issue": null, "prs": ["andypost/freeunit-acc#39"]},
+    {"id": "seen", "title": "Кто в городе и чем занят", "issue": null,
+     "prs": ["andypost/freeunit-acc#32", "andypost/freeunit-acc#36", "andypost/freeunit-acc#41", "andypost/freeunit-model#108"]},
+    {"id": "state", "title": "Страницы о состоянии проекта", "issue": null,
+     "prs": ["andypost/freeunit-acc#23", "andypost/freeunit-acc#24", "andypost/freeunit-acc#26"]},
+    {"id": "unitctl2", "title": "Выпуск unitctl 2.0", "issue": null,
+     "prs": ["freeunitorg/unitctl#8", "freeunitorg/unitctl#9", "freeunitorg/unitctl#10"]},
+    {"id": "map", "title": "Карта города для слабых сетей и компьютеров", "issue": null,
+     "prs": ["andypost/freeunit-model#105", "andypost/freeunit-model#107"]},
+    {"id": "formal", "title": "Проверка FreeUnit моделями", "issue": null,
+     "prs": ["andypost/freeunit-model#93", "andypost/freeunit-model#106"]}
+  ],
+  "after": {"freeunitorg/unitctl#12": ["andypost/freeunit-acc#34", "andypost/freeunit-acc#35", "andypost/freeunit-acc#37"]},
+  "bots": ["Claude", "Codex", "GPT", "DeepSeek", "Gemini", "Grok", "Muse", "Dot", "Hermes", "Pi", "Agy", "Dsh"],
+  "reviews_max": 3,
+  "reviews": [
+    {"id": "security", "title": "безопасность", "paths": ["desk/*.py", "friends/*", "registry/*", "public/login/*", "*.key*", "*acme*", "*mcp*", "yard/hub.py"]},
+    {"id": "models", "title": "формальные модели", "paths": ["*.tla", "*.cfg", "formal/*"]},
+    {"id": "rust", "title": "Rust", "paths": ["*.rs", "*Cargo.toml", "*Cargo.lock"]},
+    {"id": "screen", "title": "экран и доступность", "paths": ["*.html", "*.css", "*.js", "*screen.py", "yard/yard.py"]},
+    {"id": "python", "title": "Python", "paths": ["*.py"]},
+    {"id": "install", "title": "установка и CI", "paths": [".github/*", "*Dockerfile", "*.sh", "town/*"]},
+    {"id": "words", "title": "тексты и документация", "paths": ["*.md", "*/lang/*"]}
+  ]
+}
