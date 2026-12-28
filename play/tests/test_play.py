@@ -81,6 +81,16 @@ class Play(unittest.TestCase):
         self.assertEqual(greeted, {"muse", "dot", "pi"})
         self.assertEqual({b["state"] for b in state["bots"]}, {"ready"})
 
+    def test_a_unit_that_only_says_what_it_does_is_not_new(self):
+        self.call("/bots", {"name": "gate", "how": "terminal"})
+        self.assertEqual(self.state()["bots"][0]["state"], "new")
+        with open(os.path.join(self.folder, "codes", "gate"), encoding="utf-8") as f:
+            desk = play.bot.Desk(self.home + "/control/bot/desk", f.read().strip(), "gate")
+        desk.post("step", kind="read", text="at the gate")
+        self.assertEqual(self.state()["bots"][0]["state"], "ready")
+        self.game.contact.clear()                       # the town was started again
+        self.assertEqual(self.state()["bots"][0]["state"], "away")
+
     def test_a_second_round_can_have_the_same_answers(self):
         self.finish(self.bot("muse"))
         self.call("/round", {})

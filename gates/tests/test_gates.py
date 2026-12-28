@@ -3,6 +3,7 @@
   python3 -I -m unittest discover -s gates/tests
 """
 
+import contextlib
 import http.server
 import json
 import threading
@@ -197,6 +198,36 @@ class Young(Base):
         gate = self.gate(GitHub(), name="letters", town=self.folder)
         self.assertEqual(self.run_all(gate), {})
         self.assertEqual(gate.db.execute("SELECT value FROM state WHERE name = 'troubles'").fetchone()[0], "")
+
+
+    def test_the_letters_lie_in_the_town_or_in_its_data(self):
+        os.makedirs(os.path.join(self.folder, "data"))
+        with open(os.path.join(self.folder, "jobs.json"), "w", encoding="utf-8") as f:
+            f.write('{"bots": {"pi": []}}')
+        for place, text in (("bots.db", "old"), ("data/bots.db", "moved")):         # after the move the old file may still be there
+            with contextlib.closing(sqlite3.connect(os.path.join(self.folder, place))) as db, db:
+                db.execute("CREATE TABLE letters (id INTEGER, name TEXT, time INTEGER, kind TEXT, text TEXT, report TEXT, state TEXT)")
+                db.execute("INSERT INTO letters VALUES (1, 'pi', 5, 'finding', ?, 'x', 'waiting')", (text,))
+            self.assertEqual(self.run_all(self.gate(GitHub(), name="letters", town=self.folder))["letter#1"]["title"], text)
+
+    def test_the_gate_comes_to_the_desk_while_it_works(self):
+        seen = []
+
+        class Town(Desk):
+            def post(self, what, **form):
+                seen.append((what, form["kind"]))
+
+            def look(self):
+                seen.append("look")
+                raise OSError                           # the desk is down for a moment
+        gate = self.gate(GitHub(), desk=Town())
+        with mock.patch.object(keeper.time, "sleep", side_effect=[None, KeyboardInterrupt]), self.assertRaises(KeyboardInterrupt):
+            gate.greet()
+        self.assertEqual(seen, [("step", "read"), "look", "look"])
+        gate.beat -= keeper.STILL + 1                   # it hangs: then nobody says that it works
+        with mock.patch.object(keeper.time, "sleep", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            gate.greet()
+        self.assertEqual(len(seen), 3)
 
 
 class Money(Base):

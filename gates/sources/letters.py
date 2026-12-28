@@ -24,15 +24,18 @@ def born(gate, text, foreign):
 
 
 def letters(gate):
-    path = os.path.join(gate.town, "bots.db")
-    if not os.path.exists(path):
+    rows = []
+    for path in (os.path.join(gate.town, "data", "bots.db"), os.path.join(gate.town, "bots.db")):   # a town on FreeUnit, a town of play.py
+        if not os.path.exists(path):
+            continue
+        with closing(gate.connect(path, 2, write=False)) as db:
+            if db.execute("SELECT 1 FROM sqlite_master WHERE name = 'letters'").fetchone():
+                rows = db.execute("SELECT id, name, time, kind, text, report, state FROM letters ORDER BY id DESC LIMIT 500").fetchall()
+                break
+    if not rows:                                        # a young town, where nobody has written yet
         return []
     with open(os.path.join(gate.town, "jobs.json"), encoding="utf-8") as f:
         ours = json.load(f)["bots"]
-    with closing(gate.connect(path, 2, write=False)) as db:
-        if not db.execute("SELECT 1 FROM sqlite_master WHERE name = 'letters'").fetchone():
-            return []                                   # a young town, where nobody has written yet
-        rows = db.execute("SELECT id, name, time, kind, text, report, state FROM letters ORDER BY id DESC LIMIT 500").fetchall()
     return [{"id": f"letter#{x['id']}", "kind": "letter", "sort": x["kind"], "title": x["text"], "text": r.plain(x["report"]), "url": None, "made": r.stamp(x["time"]),
              "state": "open" if x["state"] in ("waiting", "asked") else "closed", "files": [], "fork": False, "head": None, "source": "unit:" + x["name"],
              "born": born(gate, x["report"], x["name"] not in ours)} for x in rows]

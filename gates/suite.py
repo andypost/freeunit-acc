@@ -12,6 +12,7 @@ rules shows at once what it does to every item.  The end is 0 when all is well.
 
 import argparse
 import collections
+import contextlib
 import json
 import os
 import re
@@ -145,6 +146,8 @@ def live(args):
             with money.Place(desk, "gates/suite", most, 15) as place:
                 try:
                     judged = judge(todo, older, ask, service, 8)
+                    with contextlib.suppress(Exception, SystemExit):
+                        desk.post("step", kind="done", text=f"Набор тестов ворот: верно {sum(not wrong(*x) for x in judged)} из {len(judged)}")
                 finally:                                # what was asked before a failure is paid too
                     place.asked, place.cost = bool(spent), sum(spent) / 1e6
         except money.Wait as why:

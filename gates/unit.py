@@ -24,7 +24,7 @@ ASKS = {
              'report, ask or contribute, however short, clumsy or wrong; "unsure"'),
     "idea": ('"idea": "clear" if a maintainer could start on it or decide about it; "vague" if it is about the project but one must ask back what is meant; '
              '"none" if there is nothing about the project in it'),
-    "kind": '"kind": "work" for a defect or a change to make; "decision" if first somebody must choose between ways or whether to do it at all; "question" if the author only wants an answer',
+    "kind": '"kind": "work" for a defect or a change to make; "decision" if first somebody must choose between ways or whether to do it at all; "question" if the author only wants an answer, or repeats a decision and asks to confirm it',
     "same": '"same": the id from "older" that asks for the same thing, so that one of the two is needless, or "none"; the same area alone is not the same thing',
     "who": '"who": the one speciality from "specialities" that fits best to do it'}
 

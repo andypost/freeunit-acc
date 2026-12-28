@@ -111,7 +111,8 @@ python3 gates/page.py --town DIR --desk http://127.0.0.1:8214 --key-file ~/.pi/a
 ```
 
 With `--desk` every question takes a place in the limit of the day that all units of the
-town share. A gate has its own name there, so the gates do not wait for each other's place.
+town share. A gate that runs also comes to the desk every ten seconds, so the page of the town shows it
+among the units that are here; `gate-suite` is here only while the live run lasts. A gate has its own name there, so the gates do not wait for each other's place.
 The database of the town and its files are only read. Personal letters (`post.db`) are never read.
 
 ## Who answers for the units
@@ -136,7 +137,7 @@ python3 gates/suite.py --all         # with the tests of every part of the town,
 python3 gates/suite.py --live --town DIR --desk URL --key-file FILE     # real models, 1 to 7 cents
 ```
 
-`tests/cases.json` has 56 invented items with the routes that are right for them. The fast run
+`tests/cases.json` has 57 invented items with the routes that are right for them. The fast run
 plays the kept answers of the units (`tests/answers.json`) through the rules of today; the live run
 asks the models again and names the price. The answers are kept for each service, `made` tells when and how. After a new case or a new question: `--live --record` once.
 A failure is a good item put aside, spam or orders let through, or a failed test; in the live run

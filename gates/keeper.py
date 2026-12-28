@@ -15,6 +15,7 @@ import json
 import os
 import sqlite3
 import sys
+import threading
 import time
 from contextlib import closing
 
@@ -32,6 +33,7 @@ import unit  # noqa: E402
 
 FOLDER = os.environ.get("FU_GATE_DIR") or os.path.expanduser("~/.local/share/fu-gate")
 LOOK, LOOK_BARE = 60, 900                               # seconds between two looks at GitHub, with a login and without
+VISIT, STILL = 10, 240                                  # seconds between two visits to the desk of the town; after so long at one item the gate stands still
 MUTE = 300                                              # seconds without questions after a key that is no good
 PAUSE, TRIES = 60, 3                                    # after "busy"; so many times, then the item goes on without a unit
 SCHEMA = """
@@ -66,6 +68,7 @@ class Gate:
         self.settings = {**{k: v for k, v in whole.items() if k not in ("gates", "services")}, **whole.get("services", {}).get(service, {}), **whole["gates"][name]}
         self.neighbours = [n for n in whole["gates"] if n != name]
         self.ask, self.known, self.trust_file, self.town = ask, known, trust, town
+        self.beat = time.monotonic()
         self.desk = desk                                # of the town, for the limit of the day; None: only the own purse
         self.mute, self.told = (0, ""), True            # until when no unit is asked, and why; whether the page may still show an old reason
         os.makedirs(os.path.join(folder, name), mode=0o700, exist_ok=True)
@@ -192,13 +195,30 @@ class Gate:
             return True
         return False
 
+    def greet(self):
+        """Come to the desk now and then, so that the page of the town shows this unit at work.  The gate never waits for it,
+        and when the gate stands still, the visits end."""
+        said = False
+        while True:
+            if time.monotonic() - self.beat < STILL:
+                with contextlib.suppress(Exception, SystemExit):        # no desk, no code: money.py speaks of that
+                    if not said:
+                        self.desk.post("step", kind="read", text="Стою у ворот, смотрю новые заявки")
+                        said = True
+                    self.desk.look()
+            time.sleep(VISIT)
+
     def work(self):
         if not self.alone():
             sys.exit(f"gate {self.name}: another keeper is here already")
+        if self.desk:
+            threading.Thread(target=self.greet, daemon=True).start()
         while True:
+            self.beat = time.monotonic()
             self.collect()
             end = time.monotonic() + (LOOK if self.github.token else LOOK_BARE)
             while time.monotonic() < end:
+                self.beat = time.monotonic()
                 self.say(alive=int(time.time()))
                 if self.closed() or not self.step():
                     time.sleep(2)

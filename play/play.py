@@ -369,6 +369,7 @@ class Game:
                 "SELECT name, text FROM (SELECT name, what, kind, text, lag(what) OVER own AS last, lag(kind) OVER own AS why, "
                 "row_number() OVER (PARTITION BY name ORDER BY n DESC) AS place FROM moves WHERE what NOT IN ('accept', 'refuse', 'note') "
                 "WINDOW own AS (PARTITION BY name ORDER BY n)) WHERE place = 1 AND what = 'step' AND kind = 'wait' AND last = 'back' AND why IN ('limit', 'access')")}
+            spoke = {r["name"] for r in db.execute("SELECT DISTINCT name FROM moves WHERE what NOT IN ('accept', 'refuse', 'note')")}
             db.execute("COMMIT")
         holders = {r["task"]: r["name"] for r in held}
         tasks = [{"title": t["title"], "state": "done" if i in closed else "taken" if i in holders else "free",
@@ -379,7 +380,7 @@ class Game:
             task, seen = holding.get(name, ""), self.contact.get(name)
             here = seen is not None and now - seen < (BUSY if task else ONLINE)
             wait = waits.get(name, "") if here and not task else ""
-            found.append({"name": name, "state": "waits" if wait else ("works" if here else "lost") if task else "ready" if here else "new" if seen is None and name not in sent else "away",
+            found.append({"name": name, "state": "waits" if wait else ("works" if here else "lost") if task else "ready" if here else "new" if seen is None and name not in sent and name not in spoke else "away",
                           "task": task, "waits_for": wait, "sent": sent.get(name, 0), "runs": self.runs(name), "command": shlex.join(self.command(name))})
         found.sort(key=lambda b: ("works", "waits", "ready", "lost", "new", "away").index(b["state"]))
         return {"folder": self.folder, "proposals": proposals, "post": post.waiting(post.OWNER), "over": money_page.over(spend.known()), "bots": found, "tasks": [t for t in tasks if t["state"] != "done"] + [t for t in reversed(tasks) if t["state"] == "done"],
