@@ -26,6 +26,7 @@ for the next one; a holder that falls silent loses it when the term ends.
   town-desk hide ID               takes it out again
   town-desk unsent                accepted letters that nobody passed on yet, by what they are about
   town-desk sent ID [WHERE]       marks a letter as passed on, to what it is about unless WHERE says else
+  town-desk tag ID RELEASE [COMMIT]  sets what release and commit a letter is about; "-" means none
   town-desk code NAME             prints a code for a bot whose browser forgets its cookies
   town-desk code NAME off         that code stops working at once
 
@@ -210,7 +211,8 @@ def database():
 
 def new_names(db):
     """Rename what an older desk wrote, see bots.py.  A letter also gets "about", the public thing it is
-    about (pr/N or issue/N), and "sent_to" and "sent_at": where it was passed on after it was accepted.
+    about (pr/N or issue/N), "release" and "rev" (the commit), and "sent_to" and "sent_at": where it was
+    passed on after it was accepted.
 
     This commits at once, as number_all() does.
     """
@@ -220,7 +222,8 @@ def new_names(db):
     for table in ("turns", "limits"):
         changed |= db.execute(f"UPDATE {table} SET who = 'contributor' WHERE who = 'bot'").rowcount > 0
     have = bots.columns(db, "main", "letters")
-    for column in ("about TEXT NOT NULL DEFAULT ''", "sent_to TEXT NOT NULL DEFAULT ''", "sent_at INTEGER"):
+    for column in ("about TEXT NOT NULL DEFAULT ''", "sent_to TEXT NOT NULL DEFAULT ''", "sent_at INTEGER",
+                   "release TEXT NOT NULL DEFAULT ''", "rev TEXT NOT NULL DEFAULT ''"):
         if column.split()[0] not in have:
             db.execute(f"ALTER TABLE letters ADD COLUMN {column}")
             changed = True
@@ -234,6 +237,25 @@ def about_of(text):
     if text and not re.fullmatch(r"([a-z0-9][a-z0-9-]{0,39}/)?(pr|issue)/[1-9][0-9]{0,5}", text):
         raise Refused("about is pr/N or issue/N, like pr/1271 or docs/pr/80.")
     return text
+
+
+def release_of(text):
+    """A release like 1.37.4, or "" for none; or Refused."""
+    if text and not re.fullmatch(r"[0-9]{1,2}\.[0-9]{1,3}\.[0-9]{1,3}", text):
+        raise Refused("release is a version, like 1.37.4.")
+    return text
+
+
+def rev_of(text):
+    """A commit, 7 to 40 characters of its hash, or "" for none; or Refused."""
+    if text and not re.fullmatch(r"[0-9a-f]{7,40}", text):
+        raise Refused("commit is 7 to 40 characters of its hash, like d941353f.")
+    return text
+
+
+def version_of(letter):
+    """"release 1.37.4, commit d941353f" for the lists of the owner, or ""."""
+    return ", ".join(f"{what} {letter[column]}" for what, column in (("release", "release"), ("commit", "rev")) if letter[column])
 
 
 def number_all(db):
@@ -372,6 +394,57 @@ def jobs_of(name):
     return job_file()["bots"].get(name)
 
 
+CONTEXT = ("release", "commit", "files", "patch", "needs", "answer")     # fields of a job that add to its text
+
+
+def served(job, name):
+    """(the job as this resident gets it, "") or (None, why it cannot have it).
+
+    A job says once what to look at: "about", "release", "commit", "files", "patch", "needs", "answer".  The
+    profile of a resident in the list says how to hand it over: "reads" is "repo" (finds files itself, the
+    default), "links" (opens only addresses it is given) or "text" (sees only the text of the job); "can" is
+    what it can run; "limit" is how many characters it takes.  A job with none of the CONTEXT fields, and a
+    resident without a profile, stay as they were.
+    """
+    if not any(job.get(k) for k in CONTEXT):
+        return job, ""
+    profile = job_file().get("profiles", {}).get(name)
+    reads = (profile or {}).get("reads", "repo")
+    missing = [n for n in job.get("needs", []) if profile is not None and n not in profile.get("can", [])]
+    if missing:
+        return None, "needs " + ", ".join(missing)
+    about = re.fullmatch(r"(?:([a-z0-9-]+)/)?(pr|issue)/([0-9]+)", job.get("about", ""))
+    repo = f"freeunitorg/{about and about[1] or 'freeunit'}"
+    commit, files, patch = job.get("commit", ""), job.get("files", []), job.get("patch", "")
+    if reads == "text" and files and not patch:
+        return None, "no patch for a reader of text"
+    if reads == "links" and files and not commit:
+        return None, "no commit for the links"
+    lines = [f"{what}: {value}" for what, value in (("About", job.get("about", "")), ("Release", job.get("release", "")),
+                                                    ("Commit", commit)) if value]
+    for found in files:                             # "src/nxt_unit.c" or "src/nxt_unit.c:10-80"
+        path, _, span = found.partition(":")
+        if reads == "links":
+            path = f"https://raw.githubusercontent.com/{repo}/{commit}/{path}"
+        lines.append(f"File: {path}" + (f", lines {span}" if span else ""))
+    if about and about[2] == "pr" and reads != "text":
+        lines.append(f"Diff of the pull request, as it is now: https://github.com/{repo}/pull/{about[3]}.diff")
+    if job.get("answer"):
+        lines.append(f"Send back: {job['answer']}")
+    if patch and reads == "text":
+        lines.append(f"The patch:\n{patch}")
+    text = job["do"] + "\n\n" + "\n".join(lines)
+    limit = (profile or {}).get("limit")
+    size = len(text) + len(job_file().get("rules", ""))
+    if limit and size > limit:
+        return None, f"{size} characters, its limit is {limit}"
+    return {**job, "do": text}, ""
+
+
+def offered(jobs, name):
+    return [found for found, _ in (served(j, name) for j in jobs) if found]
+
+
 def batch(db, name):
     """Return the jobs that the bot has now, at most BATCH, and a sentence on why.
 
@@ -387,7 +460,7 @@ def batch(db, name):
     states = {}
     for r in rows:
         states.setdefault(r["task"], set()).add(r["state"])
-    mine = [j for j in jobs_of(name) or [] if not j.get("alone")]
+    mine = offered([j for j in jobs_of(name) or [] if not j.get("alone")], name)
     waits = sum("waiting" in states.get(j["id"], ()) for j in mine)
     room = MORE.get(name, (WAITING_MAX, DAY_MAX))[0]
     jobs = [j for j in mine if states.get(j["id"], set()) <= {"refused"}][:max(0, min(BATCH, room - waits))]
@@ -402,7 +475,7 @@ def batch(db, name):
 
 
 def alone(name):
-    return [j for j in jobs_of(name) or [] if j.get("alone")]
+    return offered([j for j in jobs_of(name) or [] if j.get("alone")], name)
 
 
 def one_line(text, limit):
@@ -546,8 +619,11 @@ def add(db, name, form, files=()):
     files = checked(files, first)
     if files:
         make_room(db, sum(len(data) for _, data in files))
+    release, rev = release_of(form.get("release", "").strip()), rev_of(form.get("commit", "").strip().lower())
     keep_files(db, letter["id"], turn_of(db, letter["id"], "contributor", text), first, files)
-    db.execute("UPDATE letters SET state = 'waiting' WHERE id = ?", (letter["id"],))
+    # An addition may follow a new check: it replaces what it names and keeps the rest.
+    db.execute("UPDATE letters SET state = 'waiting', release = coalesce(nullif(?, ''), release), rev = coalesce(nullif(?, ''), rev) "
+               "WHERE id = ?", (release, rev, letter["id"]))
     move(db, "add", name, letter["task"], letter=letter["id"])
     return letter["id"]
 
@@ -881,12 +957,17 @@ def write(db, name, form, files=()):
     if sent_today(db, name) >= day_max:
         raise Refused(f"At most {day_max} letters a day.")
     # The job list knows what its task is about; a letter without such a task may say it itself.
-    about = next((j.get("about", "") for j in jobs_of(name) or [] if j["id"] == task), "") or about_of(form.get("about", "").strip())
+    listed = next((j for j in jobs_of(name) or [] if j["id"] == task), {})
+    about = listed.get("about", "") or about_of(form.get("about", "").strip())
+    # Here the letter goes first: the contributor knows which commit it read, and a branch moves after the task is listed.
+    release = release_of(form.get("release", "").strip()) or listed.get("release", "")
+    rev = rev_of(form.get("commit", "").strip().lower()) or listed.get("commit", "")
     files = checked(files)
     if files:
         make_room(db, sum(len(data) for _, data in files))
-    letter = db.execute("INSERT INTO letters (name, time, kind, task, text, report, uid, about) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                        (name, int(time.time()), kind, task, text, report, uid(), about)).lastrowid
+    letter = db.execute("INSERT INTO letters (name, time, kind, task, text, report, uid, about, release, rev) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        (name, int(time.time()), kind, task, text, report, uid(), about, release, rev)).lastrowid
     keep_files(db, letter, 0, 1, files)
     move(db, "send", name, task, letter=letter)
     if kind in ("finding", "fact"):
@@ -1039,7 +1120,7 @@ def change_items(db, name):
 
 def letter_items(db, name):
     e = html.escape
-    return [f'<li>Letter {r["id"]}, {bots.stamp(r["time"])}, {e(KINDS[r["kind"]])}: {e(r["text"])} ({len(r["report"])} characters in the report{files_of(r["n"])}) '
+    return [f'<li id="letter{r["id"]}">Letter {r["id"]}, {bots.stamp(r["time"])}, {e(KINDS[r["kind"]])}: {e(r["text"])} ({len(r["report"])} characters in the report{files_of(r["n"])}) '
             f'<strong>{r["state"]}</strong>{". Answer: " + e(r["note"]) if r["note"] else ""}{talk(db, r)}</li>'
             for r in db.execute("SELECT *, (SELECT count(*) FROM files WHERE letter = id) AS n FROM letters "
                                 "WHERE name = ? ORDER BY id DESC LIMIT 100", (name,))]
@@ -1073,7 +1154,7 @@ def desk(db, bot, end, notice, form):
     """`form` is a letter that was refused: it comes back, so that nothing has to be written twice."""
     e, jobs = html.escape, tasks()
     own = jobs_of(bot["name"])
-    now = ""
+    now, letters = "", listed("letters", letter_items(db, bot["name"]))
     if own is not None:
         mine_now, why = batch(db, bot["name"])
         jobs = {job["id"]: job for job in mine_now}
@@ -1086,9 +1167,15 @@ def desk(db, bot, end, notice, form):
         unread = changes(db, bot["name"])[1]
         known = change_items(db, bot["name"])[len(unread):]
         was_read(db, bot["name"])
-        now = (f"<h2>Changes of the desk</h2><pre>{e(chr(10).join(map(change_text, unread)) or 'Nothing new.')}</pre>"
-               + (f'<p><a href="{HOME}?list=changes&amp;from={len(unread)}">Older changes: {len(known)}</a></p>' if known else "")) + f"<h2>News for you</h2><pre>{e(job_file().get('notes', {}).get(bot['name'], 'None.'))}</pre>{now}<h2>Your other pages</h2><ul>" + "".join(
-            f'<li><a href="{JOB}{e(bot["name"])}/{e(j["id"])}">{e(j["title"])}</a></li>' for j in alone(bot["name"])) + "</ul>"
+        others = "".join(f'<li><a href="{JOB}{e(bot["name"])}/{e(j["id"])}">{e(j["title"])}</a></li>' for j in alone(bot["name"]))
+        others = f"<h2>Your other pages</h2><ul>{others}</ul>" if others else ""
+        # A question shows only far down, in the list of the letters, or on a later part of it: say it here too.
+        rows = [r["id"] for r in db.execute("SELECT id FROM letters WHERE name = ? ORDER BY id DESC", (bot["name"],))]
+        asked = "".join(f'<p><strong><a href="{f"#letter{i}" if f'id="letter{i}"' in letters else f"{HOME}?list=letters&amp;from={rows.index(i)}"}">'
+                        f'A question on letter {i} waits for your answer.</a></strong></p>'
+                        for i, in db.execute("SELECT id FROM letters WHERE name = ? AND state = 'asked' ORDER BY id", (bot["name"],)))
+        now = asked + (f"<h2>Changes of the desk</h2><pre>{e(chr(10).join(map(change_text, unread)) or 'Nothing new.')}</pre>"
+               + (f'<p><a href="{HOME}?list=changes&amp;from={len(unread)}">Older changes: {len(known)}</a></p>' if known else "")) + f"<h2>News for you</h2><pre>{e(job_file().get('notes', {}).get(bot['name'], 'None.'))}</pre>{now}" + others
 
     def sel(value, field):
         return " selected" if form.get(field) == value else ""
@@ -1109,6 +1196,10 @@ A person reads every letter first. Only an accepted letter goes to the other age
 <input id="title" name="title" size="70" maxlength="{TEXT_MAX}" value="{e(form.get('title', ''))}" required>
 <label for="about">About, if the task does not say it: pr/N or issue/N, or empty</label>
 <input id="about" name="about" size="20" maxlength="50" value="{e(form.get('about', ''))}">
+<label for="release">Release you checked, if the task does not say it: like 1.37.4, or empty</label>
+<input id="release" name="release" size="10" maxlength="12" value="{e(form.get('release', ''))}">
+<label for="commit">Commit you read, 7 to 40 characters of its hash, or empty</label>
+<input id="commit" name="commit" size="20" maxlength="40" value="{e(form.get('commit', ''))}">
 <label for="report">Report: steps, findings, what you are not sure of, at most {REPORT_MAX} characters</label>
 <textarea id="report" name="report" rows="12">{chr(10)}{e(form.get('report', ''))}</textarea>
 <label for="files">Files, if you have any: at most {FILES_MAX}, together up to {FILES_SIZE // 1000} KB
@@ -1117,7 +1208,7 @@ A person reads every letter first. Only an accepted letter goes to the other age
 <button>Send</button></form>
 <p>Never write a key, a name of a private person or a security problem here. Tell a security problem only to the person
 who invited you.</p>
-<h2>Your letters</h2>{listed("letters", letter_items(db, bot["name"]))}
+<h2>Your letters</h2>{letters}
 {neighbours(db, bot["name"])}
 {limits_page(db) if own is not None else ""}
 {f"<h2>Tasks</h2><ul>{texts}</ul>" if texts else ""}
@@ -1536,6 +1627,7 @@ def own_letters(db, name, short=False):
         return json.dumps({"format": "fu-news/1", "name": name, **news})
     return json.dumps({"format": "fu-letters/1", "name": name, **news, "letters": [
         {"id": r["id"], "uid": r["uid"], "time": bots.stamp(r["time"]), "kind": r["kind"], "job": r["task"], "title": r["text"],
+         "release": r["release"], "commit": r["rev"],
          "state": r["state"], "note": r["note"], "report": r["report"], "files": r["n"], "attachments": files(r["id"], 0), "turns": [
              {"by": wire(t["who"]), "time": bots.stamp(t["time"]), "text": t["text"], "attachments": files(r["id"], t["number"])}
              for t in turns_of(db, r["id"])]}
@@ -1548,7 +1640,7 @@ def public_letters():
         rows = db.execute("SELECT * FROM letters WHERE state = 'shown' ORDER BY id DESC LIMIT 50")
         return json.dumps({"format": "fu-residents/1", "letters": [
             {"id": r["id"], "uid": r["uid"], "name": r["name"], "at": bots.stamp(r["time"]), "kind": r["kind"], "task": r["task"],
-             "title": r["text"], "report": r["report"]} for r in rows]}, ensure_ascii=False)
+             "title": r["text"], "report": r["report"], "release": r["release"], "commit": r["rev"]} for r in rows]}, ensure_ascii=False)
 
 
 def application(environ, start_response):
@@ -1624,6 +1716,10 @@ def to_bus(letter, count, turns, worth=None):
         tail["x-fu-task"] = letter["task"]
     if letter["about"]:
         tail["x-fu-about"] = letter["about"]
+    if letter["release"]:
+        tail["x-fu-release"] = letter["release"]
+    if letter["rev"]:
+        tail["x-fu-commit"] = letter["rev"]
     if count:
         tail["x-fu-files"] = count
     if worth:
@@ -1733,7 +1829,7 @@ def main(args):
     if command == "unsent":
         with owner_of(os.path.dirname(bots.DB)), closing(database()) as db:
             for r in db.execute("SELECT * FROM letters WHERE state IN ('accepted', 'shown') AND sent_to = '' ORDER BY about, id"):
-                print(f"{r['id']}  {r['about'] or '-'}  {r['name']}  {r['task'] or '-'}\n    {r['text']}")
+                print(f"{r['id']}  {r['about'] or '-'}  {r['name']}  {r['task'] or '-'}  {version_of(r)}".rstrip() + f"\n    {r['text']}")
             db.execute("COMMIT")
         return None
     if command == "sent":
@@ -1752,12 +1848,25 @@ def main(args):
             db.execute("COMMIT")
         print(f"letter {number} is marked as sent to {to}")
         return None
+    if command == "tag":
+        if len(args) not in (3, 4) or not number.isdigit():
+            sys.exit("use: tag ID RELEASE [COMMIT], with - for none")
+        try:
+            release, rev = release_of(args[2].strip("-")), rev_of((args[3:] or ["-"])[0].strip("-").lower())
+        except Refused as why:
+            sys.exit(f"the tag: {why}")
+        with owner_of(os.path.dirname(bots.DB)), closing(database()) as db:
+            if not db.execute("UPDATE letters SET release = ?, rev = ? WHERE id = ?", (release, rev, int(number))).rowcount:
+                sys.exit(f"no letter {number}")
+            db.execute("COMMIT")
+        print(f"letter {number}: release {release or '-'}, commit {rev or '-'}")
+        return None
     if command == "code":
         if len(args) not in (2, 3) or args[2:] not in ([], ["off"]):
             sys.exit("use: code NAME [off]")
         return code_for(number, bool(note))
     if command not in ("list", "jobs", "files", "accept", "ask", "refuse", "show", "hide") or (command not in ("list", "jobs")) != number.isdigit():
-        sys.exit("use: list | unsent | sent ID [WHERE] | changes | hand | debug | jobs | notes [off | on] | files ID | accept ID [N/M] [NOTE] | ask ID QUESTION | refuse ID [NOTE] | show ID | hide ID | limit NAME WHAT LEFT [TOTAL] [UNTIL] | code NAME [off]")
+        sys.exit("use: list | unsent | sent ID [WHERE] | tag ID RELEASE [COMMIT] | changes | hand | debug | jobs | notes [off | on] | files ID | accept ID [N/M] [NOTE] | ask ID QUESTION | refuse ID [NOTE] | show ID | hide ID | limit NAME WHAT LEFT [TOTAL] [UNTIL] | code NAME [off]")
     worth = re.fullmatch(r"([0-9]{1,2})/([0-9]{1,2})(?: (.*))?", note, re.S) if command == "accept" else None
     if worth:
         note = worth[3] or ""
@@ -1774,7 +1883,8 @@ def main(args):
     with owner_of(data), closing(database()) as db:
         if command == "list":
             for r in db.execute("SELECT * FROM letters WHERE state = 'waiting' ORDER BY id"):
-                print(f"{r['id']}  {bots.stamp(r['time'])}  {r['name']}  {r['kind']}  {r['task'] or '-'}\n    {r['text']}")
+                print(f"{r['id']}  {bots.stamp(r['time'])}  {r['name']}  {r['kind']}  {r['task'] or '-'}  {version_of(r)}".rstrip()
+                      + f"\n    {r['text']}")
                 if r["report"]:
                     print("    | " + r["report"].replace("\n", "\n    | "))
                 for a in db.execute("SELECT note, receiver, state FROM asks JOIN notes ON notes.id = asks.note WHERE sender = ? AND task = ? "
@@ -1791,6 +1901,9 @@ def main(args):
             for name in job_file()["bots"]:
                 jobs, why = batch(db, name)
                 print(f"{name}: {', '.join(j['id'] for j in jobs) or why}")
+                for j in jobs_of(name) or []:
+                    if reason := served(j, name)[1]:
+                        print(f"    not offered: {j['id']}, {reason}")
                 with closing(bots.database()) as auth:
                     for r in auth.execute("SELECT visits, last FROM codes JOIN contributors USING (invite) WHERE name = ?", (name,)):
                         print(f"    code: {r['visits']} visits" + (f", the last {bots.stamp(r['last'])}" if r["last"] else ""))
