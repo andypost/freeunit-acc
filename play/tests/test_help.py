@@ -131,6 +131,17 @@ class Help(unittest.TestCase):
         self.assertEqual(self.spend("ada", model="m")[0], 409)
         self.assertIn("не помещается", self.call("/money")[1])
 
+    def test_an_answer_in_the_town_hall_costs_money_too(self):
+        self.units(bob="")
+        model = ("import sys; t = sys.stdin.read(); print('Готово' if 'JSON' not in t else '{\"id\": \"hall-1\", \"why\": \"польза\"}' if 'hall-1' in t "
+                 "else '{\"title\": \"Идея\", \"do\": \"Текст\", \"why\": \"зачем\"}')")
+        with open(play.desk.TASKS, "w") as f:
+            f.write('{"tasks": []}')
+        for answers, what in enumerate(("propose", "vote"), 1):
+            self.call("/hall/ask", {"what": what})
+            self.assertEqual(self.unit("bob", model).returncode, 0)
+            self.assertEqual(self.spend("bob")[1]["you"]["answers"], answers, what)
+
     def test_a_free_model_needs_no_money(self):
         self.begin(bob=["docs"])
         self.call("/money", {"cents": "0"})
