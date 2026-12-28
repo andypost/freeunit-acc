@@ -12,6 +12,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 import unittest
 from unittest import mock
 
@@ -19,6 +20,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [os.path.dirname(HERE), HERE]
 import first                                                                # noqa: E402
 import sites                                                                # noqa: E402
+import weather                                                              # noqa: E402
 from test_town import PROGRAM, ROOT, UNITD, Case                            # noqa: E402
 
 
@@ -55,7 +57,8 @@ class Served(Case):
     FILES = {"index.php": '<?php echo "front ", $_SERVER["REQUEST_URI"];', "update.php": "<?php echo 'update';", "other.php": "<?php echo 'other';",
              "core/a.css": "css", "core/a.module": "source", "sites/default/settings.php": "<?php // secret",
              "core/install.php": "<?php echo json_encode([@file_get_contents(dirname(__DIR__, 2) . '/login'), @file_get_contents('/etc/passwd'),"
-                                 " function_exists('exec'), function_exists('proc_open'), (bool) tempnam(sys_get_temp_dir(), 'x'), ini_get('open_basedir')]);", "sites/default/files/.sqlite": "data"}
+                                 " function_exists('exec'), function_exists('proc_open'), (bool) tempnam(sys_get_temp_dir(), 'x'), ini_get('open_basedir')]);", "sites/default/files/.sqlite": "data",
+             "core/authorize.php": "<?php http_response_code(500); echo 1;"}
 
     def setUp(self):
         super().setUp()
@@ -117,6 +120,29 @@ class Served(Case):
         with mock.patch.dict(self.FILES, {"index.php": "<?php http_response_code(500);"}), self.assertRaisesRegex(sites.Failed, "answers 500"):
             self.add("bad")
         self.assertIn("no sites", self.town("site"))
+
+    def test_the_weather_from_the_traces_of_freeunit(self):
+        self.add("a")
+        with quiet():
+            self.control.start_weather(self.control.Town(self.folder))
+        self.assertEqual(weather.look(self.folder)["weather"], ["nodata"])
+        for path, code in (("/", 200), ("/", 200), ("/core/authorize.php?key=SECRET", 500)):
+            self.assertEqual(self.control.page(self.port, path), code)
+        end = time.monotonic() + 15
+        while weather.look(self.folder)["sites"][0]["requests"] != 3 and time.monotonic() < end:
+            time.sleep(0.2)
+        found = weather.look(self.folder)
+        self.assertEqual((found["weather"], found["sites"][0]["requests"], found["sites"][0]["errors"]), (["rain"], 3, 1))
+        self.assertIn("weather  up, http", self.town("status"))
+
+        # It comes back with the town, and goes with the last site.
+        self.town("down")
+        self.assertEqual(weather.look(self.folder)["weather"], ["nodata"])
+        self.assertIn("weather  up, http", self.town("up"))
+        for name in list(self.sites().sites):
+            self.town("site", "remove", name)
+        self.assertNotIn("weather", self.town("status"))
+        self.assertEqual(self.control.ask(self.control.Town(self.folder).settings["socket"], "GET", "/config/settings/telemetry")[0], 404)
 
 
 if __name__ == "__main__":

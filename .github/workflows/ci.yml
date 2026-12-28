@@ -127,12 +127,8 @@ jobs:
       - name: Tests of the game for one player
         run: python3 -I -m unittest discover -s play/tests -v
 
-
-
       - name: Tests of the yard
         run: python3 -I -m unittest discover -s yard/tests -v
-
-
 
       # Ubuntu lets no ordinary program make the namespaces that the walls of a house need.
       - name: Tests of the houses

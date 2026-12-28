@@ -31,7 +31,8 @@ takes only those away.
 
 DIR is $FU_TOWN_DIR, else ~/.local/share/fu-town, or fu-play there when only that has a town.  Its jobs.json and tasks.json
 are the lists that the owner writes (docs/dispatch.md).  The services listen on
-127.0.0.1 only: the desk with its screen on --port (8214), /friends/ and /shares on the next two.
+127.0.0.1 only: the desk with its screen on --port (8214), /friends/ and /shares on the next two,
+and with a site /weather on the third.
 """
 
 import argparse
@@ -53,6 +54,7 @@ import agents                           # beside this file, also when a link was
 import first
 import share
 import sites
+import weather
 
 REPOSITORY = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 PORT = 8214
@@ -214,9 +216,12 @@ def start_unitd(town, program):
             "--log", town.path("unit", "unit.log"), "--statedir", town.path("unit", "state"), "--tmpdir", town.path("unit")]
     if user := town.settings.get("user"):
         line += ["--user", user]
+    # The traces of the sites go to this computer (weather.py), also when a proxy is set.
+    here = ",".join(filter(None, [os.environ.get("no_proxy") or os.environ.get("NO_PROXY"), "127.0.0.1"]))
+    env = {**os.environ, "no_proxy": here, "NO_PROXY": here}
     # A file, not a pipe: the daemon keeps it open.
     with open(town.path("unit", "start.log"), "w+", encoding="utf-8") as out:
-        code = subprocess.run(line, stdin=subprocess.DEVNULL, stdout=out, stderr=out).returncode
+        code = subprocess.run(line, env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=out).returncode
         out.seek(0)
         said = out.read().strip()
     end = time.monotonic() + WAIT
@@ -296,11 +301,51 @@ def up(town, a):
                 raise RuntimeError(f"http://127.0.0.1:{port}{path} answers {code or 'nothing'}, see the log of unitd")
         for name in settings.get("sites", {}):
             sites.Sites(town, CONTROL).start(name)
+        if settings.get("sites"):
+            start_weather(town)
         share.Shares(town, CONTROL).close_all()     # after a crash unitd still has them; a new start needs a new yes
     except (RuntimeError, OSError) as why:
         take_away(town)
         die(f"{why}; everything was taken back")
     return status(town)
+
+
+def stop_weather(town):
+    """Its program lives a moment longer than its application, and holds the port until then."""
+    port = town.settings.pop("weather", None)
+    for address in ("settings/telemetry", "applications/town-weather"):
+        ask(town.settings["socket"], "DELETE", "/config/" + address)
+    end = time.monotonic() + WAIT
+    while port and page(port, "/weather", 1) and time.monotonic() < end:
+        time.sleep(0.1)
+
+
+def start_weather(town):
+    """The traces of the sites, and the application that counts them.  A site works without them, so nothing here stops it."""
+    port, to = town.settings["port"] + 3, town.settings["socket"]
+    if town.settings.get("weather") and page(port, "/weather", 1) == 200:
+        return
+    stop_weather(town)
+    made = {"type": "python", "path": [os.path.join(REPOSITORY, "town")], "module": "weather", "processes": 1,
+            "environment": {"WEATHER_FOLDER": town.folder, "WEATHER_PORT": str(port)}}
+    traces = {"endpoint": f"http://127.0.0.1:{port}/v1/traces", "protocol": "http", "sampling_ratio": 1.0, "batch_size": 512}
+    try:
+        if not free(port):
+            raise RuntimeError(f"something listens on 127.0.0.1:{port}")
+        if ask(to, "GET", "/config/settings")[0] != 200:
+            put(to, "/config/settings", {})
+        put(to, "/config/settings/telemetry", traces)
+        put(to, "/config/applications/town-weather", made)
+        end = time.monotonic() + WAIT
+        while page(port, "/weather", 1) != 200:
+            if time.monotonic() > end:
+                raise RuntimeError("its program does not answer, see the log of unitd")
+            time.sleep(0.1)
+        town.settings["weather"] = port
+    except (RuntimeError, OSError) as why:
+        stop_weather(town)
+        print(f"weather  no traces: {why}")
+    town.save()
 
 
 def put(path, address, body):
@@ -348,6 +393,8 @@ def down(town):
         print("the town is down already")
         return
     share.Shares(town, CONTROL).close_all()
+    if town.settings.get("weather"):
+        stop_weather(town)
     take_away(town)
     print(f"the town is down; its files stay in {town.folder}")
 
@@ -364,6 +411,9 @@ def status(town):
         good = good and code == 200
         state = "up" if code == 200 else f"answers {code}" if code else "down"
         print(f"{name.removeprefix('town-'):8} {state}, http://127.0.0.1:{port}{path}")
+    if port := s.get("weather"):
+        code = page(port, "/weather") if alive else 0
+        print(f"weather  {'up' if code == 200 else 'down'}, http://127.0.0.1:{port}/weather")
     sites.Sites(town, CONTROL).show()
     return 0 if good else 1
 
@@ -422,12 +472,17 @@ def site(town, words, parser):
             if up(town, parser.parse_args(["up", *([] if town.settings else ["--port", str(first.free_ports(free, PORT))])])):
                 return 1
             print()
-        return sites.Sites(town, CONTROL).add(words[1], (words[2:] or words[1:2])[0])
+        sites.Sites(town, CONTROL).add(words[1], (words[2:] or words[1:2])[0])
+        return start_weather(town)
     if words[0] == "remove" and len(words) == 2:
         if not answers(town.made().settings["socket"]):
             die("the town is down, run 'up' first")
         share.Shares(town, CONTROL).forget(words[1])
-        return sites.Sites(town, CONTROL).remove(words[1])
+        sites.Sites(town, CONTROL).remove(words[1])
+        if not town.settings["sites"]:
+            stop_weather(town)
+            town.save()
+        return 0
     parser.error("use: site | site add drupal|wordpress [NAME] | site remove NAME")
 
 
