@@ -7,7 +7,7 @@ for one row over time.
 
 | `what` | Of which parts | How (`how`) | How often |
 |---|---|---|---|
-| `memory`, KB | FreeUnit itself (main, controller, router), each of its applications, the units that the town runs | `pss` from `/proc`: shared memory is divided between the processes, so parts add up | a minute |
+| `memory`, KB | FreeUnit itself (main, controller, router), each of its applications, the units that the town runs | `pss+swap` from `/proc` (`Pss` and `SwapPss`): shared memory is divided between the processes, so parts add up; what the system moved to the swap counts too | a minute |
 | `time`, µs | each site | `head`: the answer to the request of `play/watch.py` | a minute |
 | `disk`, KB | the folder of the town, each site | `blocks` that the files take | an hour |
 | `cache`, KB | the build cache of Docker, when there is one | `docker buildx du` | an hour |

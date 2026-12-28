@@ -1,7 +1,8 @@
 """Measures what the town takes on this computer, and writes it down: docs/meter.md, ../desk/series.py.
 
 Memory comes from /proc, so only Linux tells it.  It is the PSS: memory that several processes share is
-divided between them, so the parts add up.  Nothing else is started for it, except `docker buildx du` once an hour
+divided between them, so the parts add up.  What the system moved to the swap counts too: else a part that
+sleeps on a full computer would shrink, and seem to grow when it wakes up.  Nothing else is started for it, except `docker buildx du` once an hour
 where there is a Docker.
 """
 
@@ -42,7 +43,7 @@ def pss(pid):
     """KB, or None for a process that ended or is not ours."""
     try:
         with open(f"/proc/{pid}/smaps_rollup", encoding="ascii") as f:
-            return next((int(line.split()[1]) for line in f if line.startswith("Pss:")), None)
+            return sum(int(line.split()[1]) for line in f if line.startswith(("Pss:", "SwapPss:"))) or None
     except OSError:
         return None
 
@@ -181,7 +182,7 @@ class Meter:
     def look(self):
         if self.version is None:
             self.begin()
-        found = {(part, "memory", "pss"): size for part, size in memory(self.root()).items()}
+        found = {(part, "memory", "pss+swap"): size for part, size in memory(self.root()).items()}
         took, self.took = self.took, {}
         found.update({("site-" + name, "time", "head"): us for name, us in took.items()})
         if self.seldom is None or time.monotonic() - self.seldom >= SELDOM:

@@ -17,7 +17,7 @@ from test_play import play  # noqa: E402
 
 meter, series = play.meter, play.series
 START = 1_800_000_000 // 86400 * 86400
-ROW = ("site-shop", "memory", "pss")
+ROW = ("site-shop", "memory", "pss+swap")
 MB = 1024
 
 
@@ -103,6 +103,12 @@ class Meter(unittest.TestCase):
         self.assertLess(len(text.encode()), 16_000)
         found = json.loads(text)
         self.assertEqual(len(found["series"]) + found["left_out"], series.SERIES)
+
+    def test_memory_in_the_swap_counts(self):
+        rollup = "00400000-7fff [rollup]\nRss: 900 kB\nPss: 300 kB\nPss_Anon: 200 kB\nSwap: 80 kB\nSwapPss: 50 kB\n"
+        for text, size in ((rollup, 350), (rollup.partition("Swap:")[0], 300), ("", None)):
+            with mock.patch("builtins.open", mock.mock_open(read_data=text)):
+                self.assertEqual(meter.pss(1), size)
 
     @unittest.skipUnless(os.path.exists("/proc/self/smaps_rollup"), "needs the /proc of Linux")
     def test_a_look_measures_this_town(self):
