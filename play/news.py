@@ -209,7 +209,8 @@ def gather(titles, now, start, end, sky=None):
             said.append("Отчётов нет" + (f", на связи были: {', '.join(found['seen'][:5])}" if found["seen"] else "") + ".")
         text = " ".join([head, *said])
 
-    seen = f"доска, юниты и сайты {span}" + (f", но до {clock(found['from'])} только доска" if found["from"] else "")
+    began = found["from"]
+    seen = f"только доска {span}" if began and began > end else f"доска, юниты и сайты {span}" + (f", но до {clock(began)} только доска" if began else "")
     if weather is None or fresh and sky is None:
         air = "нет данных: в городе нет сайтов или счётчика погоды"
     elif not fresh:

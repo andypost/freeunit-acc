@@ -139,6 +139,13 @@ class Morning(unittest.TestCase):
             db.execute("COMMIT")
         self.assertIn("Сломалось: eva больше не отвечает", self.news()["text"])
         self.assertIn("(доска, запись ", self.call("/news")[1])
+        self.time = at("02:00", 28)                 # the events begin in the next night
+        self.move("02:00", "step", "pi", 28, kind="run")
+        self.assertEqual(self.news()["sources"][0]["text"], "только доска с 20:00 до 12:00.")
+        with closing(play.desk.database()) as db:
+            db.execute("DELETE FROM events")
+            db.execute("COMMIT")
+        self.time = at("09:12")
         self.letter("08:00", "bob", "Новое")
         found = self.news()
         self.assertEqual([d["title"] for d in found["done"]], ["Новое", "Старое"])
