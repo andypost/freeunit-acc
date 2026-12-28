@@ -1,0 +1,2 @@
+# For /etc/rancher/k3s/config.yaml: K3s without the parts that this town does not need.
+disable: [traefik, servicelb, metrics-server]

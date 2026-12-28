@@ -22,6 +22,9 @@ Checks that a program does for the town are in [checks/](checks/), see
 
 A local page that shows and builds DDEV projects is in [ddev-town/](ddev-town/).
 
+FreeUnit as the gateway of a small K3s cluster, and that cluster drawn as a
+town, are in [k3s-town/](k3s-town/).
+
 The page, its script and its style are shared: `assets/`. The HTTP tests in
 `tests/` do not know which variant they test. They have two profiles:
 

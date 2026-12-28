@@ -1,0 +1,9 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: town
+resources: [namespace.yaml, gateway.yaml, town.yaml]
+# The code goes to the pods as it is, so there is no image to build.
+configMapGenerator:
+- {name: town-gateway, files: [gateway.py, kube.py]}
+- {name: town-map-app, files: [town.py, kube.py]}
+- {name: town-map-unit, files: [unit.json]}

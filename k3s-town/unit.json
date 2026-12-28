@@ -1,0 +1,12 @@
+{
+  "listeners": {"*:80": {"pass": "applications/town"}},
+  "applications": {
+    "town": {
+      "type": "python",
+      "path": "/app",
+      "module": "town",
+      "processes": 1,
+      "environment": {"PYTHONDONTWRITEBYTECODE": "1"}
+    }
+  }
+}
