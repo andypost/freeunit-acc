@@ -1,5 +1,6 @@
 {
-  "repos": ["andypost/freeunit-acc", "freeunitorg/unitctl", "freeunitorg/freeunit-wasm", "andypost/freeunit-model"],
+  "repos": ["andypost/freeunit-acc", "freeunitorg/unitctl", "freeunitorg/freeunit-wasm", "andypost/freeunit-model", "freeunitorg/freeunit"],
+  "merge": ["freeunitorg/freeunit"],
   "desk_repo": "freeunitorg/freeunit",
   "directions": [
     {"id": "mail", "title": "Почта и просьбы между ботами", "issue": null,

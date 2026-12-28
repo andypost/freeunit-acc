@@ -47,7 +47,7 @@ class GitHub:
         self.pulls = {"o/a": [pull("o/a", 10, body="Part of #1"), pull("o/a", 11, base="b10"), pull("o/a", 12, body="Closes #10")], "o/b": [pull("o/b", 1)]}
         self.issues = {"o/a": [issue, {"number": 10, "pull_request": {}}, {**issue, "number": 2, "title": "Без PR"}], "o/b": []}
         self.reviews, self.comments, self.checks, self.private = {}, [], ["success"], False
-        self.files = ["desk/desk.py", "README.md"]
+        self.files, self.talk = ["desk/desk.py", "README.md"], {}
 
     def __call__(self, path, etag):
         self.asked.append(path)
@@ -63,10 +63,12 @@ class GitHub:
             found = self.pulls[repo]
         elif rest == ["issues", "comments"]:
             found = self.comments if repo == "o/a" else []
+        elif second == "issues" and rest[-1] == "comments":
+            found = self.talk.get(f"{repo}#{rest[1]}", [])
         elif second == "issues" and len(rest) == 2:
             found = next(i for i in self.issues[repo] if i["number"] == int(rest[1]))
         elif second == "commits":
-            found = {"check_runs": [{"conclusion": c} for c in self.checks]}
+            found = {"check_runs": [{"name": f"c{i}", "conclusion": c} for i, c in enumerate(self.checks)]}
         elif second == "pulls" and len(rest) == 2:
             found = {"mergeable_state": "clean"}
         else:
@@ -206,6 +208,96 @@ class Pages(Base):
 
     def test_unknown_addresses(self):
         self.assertEqual([self.get(p)[0] for p in ("/x", "/at?id=x", "/map?in=x")], [404] * 3)
+
+
+class Way(Base):
+    """The way to the merge: the answer of merge-ready, and when it is no longer worth anything."""
+
+    def setUp(self):
+        super().setUp()
+        self.yard.hub.plan = {**PLAN, "merge": ["o/a"]}
+        self.github.pulls["o/a"][0]["draft"] = False
+
+    def say(self, answer="YES", head="sha10", states=("clean", "clean", "clean", "clean"), heads=(None,) * 4, carried=False, ago=0, waivers=(), minor=0):
+        checks = [{"id": i, "state": s, "text": "33 <passed>", "head": h or head, "carried": carried} for i, s, h in zip(("ci", "astra", "dsh", "codex"), states, heads)]
+        checks[2].update({"open": {"blocker": 0, "important": 0, "minor": minor}, "waived": sum(w["count"] for w in waivers)})
+        self.write({"format": "fu-merge/1", "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - ago)),
+                    "prs": [{"pr": "o/a#10", "head": head, "answer": answer, "notes": [], "checks": checks, "waivers": list(waivers)}]})
+        way = self.houses()["o/a#10"]["way"]
+        return way["answer"], way["why"], [c["state"] for c in way["checks"]]
+
+    def write(self, document):
+        with open(os.path.join(self.yard.merge.folder, "10.json"), "w", encoding="utf-8") as f:
+            f.write(document if isinstance(document, str) else json.dumps(document))
+
+    def test_the_answer_is_shown(self):
+        self.assertEqual(self.say(), ("YES", "said", ["clean"] * 4))
+        page = self.get("/path")[1]
+        self.assertIn("Можно сливать", page)
+        self.assertIn("CI: чисто (33 &lt;passed&gt;)", page)
+        self.assertIn("Можно сливать: 1, ещё в пути: 0, без ответа скрипта: 2.", self.get("/")[1])
+        self.assertIn("o/a#10\tYES\tsaid\tclean\tclean\tclean\tclean\t-\t0\t0\tsha10", self.get("/merge")[1])
+
+    def test_a_new_head_makes_everything_old(self):
+        self.assertEqual(self.say(head="before"), ("WAITING", "moved", ["old"] * 4))
+        self.assertNotIn("Можно сливать", self.get("/path")[1])
+
+    def test_a_review_moves_to_a_new_head_only_when_the_script_says_so_and_ci_never(self):
+        heads = (None, "before", None, None)
+        self.assertEqual(self.say(heads=heads), ("WAITING", "unclear", ["clean", "old", "clean", "clean"]))
+        self.assertEqual(self.say(heads=heads, carried=True), ("YES", "said", ["clean"] * 4))
+        self.assertEqual(self.say(heads=("before", None, None, None), carried=True), ("WAITING", "unclear", ["old", "clean", "clean", "clean"]))
+
+    def test_findings_and_what_the_owner_waived(self):
+        self.assertEqual(self.say("NO", states=("clean", "clean", "open", "clean"), minor=2)[:2], ("NO", "said"))
+        self.assertIn("dsh: есть замечания: мелких 2</li>", self.get("/path")[1])
+        self.assertEqual(self.say(minor=1, waivers=[{"from": "dsh", "count": 1, "by": "andypost", "why": "goes to <1.38>"}])[0], "YES")
+        page = self.get("/path")[1]
+        self.assertIn("dsh: чисто: мелких 1, из них снято 1</li>", page)
+        self.assertIn("dsh, 1: goes to &lt;1.38&gt; (andypost)", page)
+
+    def test_a_yes_can_only_be_taken_away(self):
+        self.github.checks = ["success", "failure"]
+        self.assertEqual(self.say()[:2], ("WAITING", "github"))
+        self.assertEqual(self.say("NO")[:2], ("NO", "said"))
+        self.github.checks = ["success"]
+        self.github.pulls["o/a"][0]["updated_at"] += "+"
+        self.assertEqual(self.say(ago=4000)[:2], ("WAITING", "late"))
+        self.assertEqual(self.say(states=("clean", "waiting", "clean", "clean"))[:2], ("WAITING", "unclear"))
+        self.assertEqual(self.say(states=("clean", "clean", "clean", "open"))[:2], ("WAITING", "unclear"))
+
+    def test_no_file_or_a_broken_one_is_never_a_yes(self):
+        self.assertEqual(self.houses()["o/a#10"]["way"]["answer"], None)
+        self.assertIn("Ответов merge-ready ещё нет", self.get("/path")[1])
+        self.say()
+        for text in ("", "{", "[]", '{"format": "fu-merge/2", "at": "2026-12-28T16:00:00Z", "prs": []}',
+                     '{"format": "fu-merge/1", "at": "2026-12-28T16:00:00Z", "prs": [{"pr": "o/a#10", "head": "sha10", "answer": "OK", "checks": []}]}'):
+            self.write(text)
+            self.assertEqual(self.houses()["o/a#10"]["way"]["answer"], None, text)
+            self.assertIn("не читаются: 1.", self.get("/path")[1])
+
+    def test_drafts_without_an_answer_are_only_counted(self):
+        self.houses()
+        self.assertIn("Черновиков без ответа скрипта: 2.", self.get("/path")[1])
+
+    def test_the_script_is_asked_about_pull_requests_with_a_verdict(self):
+        tool = os.path.join(self.folder, "merge-ready")
+        with open(tool, "w", encoding="utf-8") as f:
+            f.write(f"""#!{sys.executable}
+import json, os, sys, time
+assert sys.argv[1:] == ["10", "--repo", "o/a", "--json", "--git", "clone"], sys.argv
+if os.path.exists({os.path.join(self.folder, "down")!r}):
+    sys.exit(3)
+checks = [{{"id": i, "state": "clean", "text": "", "head": "sha10", "carried": False}} for i in ("ci", "astra", "dsh", "codex")]
+print(json.dumps({{"format": "fu-merge/1", "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "prs": [{{"pr": "o/a#10", "head": "sha10", "answer": "YES", "checks": checks, "waivers": []}}]}}))
+""")
+        os.chmod(tool, 0o755)
+        self.yard.merge.tool, self.yard.merge.clone = tool, "clone"
+        stranger = {**OWNER, "author_association": "NONE", "body": "Review-gate: dsh x 0/0/0"}
+        self.github.talk = {"o/a#10": [{**OWNER, "body": "Fine.\nReview-gate: astra x 0/0/0"}], "o/a#11": [stranger]}
+        self.assertEqual({k: h["way"]["answer"] for k, h in self.houses().items() if h["way"]["answer"]}, {"o/a#10": "YES"})
+        open(os.path.join(self.folder, "down"), "w").close()
+        self.assertIsNone(self.houses()["o/a#10"]["way"]["answer"])         # no answer now, so the old YES is gone
 
 
 class Hook(Base):
