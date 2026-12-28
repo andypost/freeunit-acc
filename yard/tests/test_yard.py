@@ -47,6 +47,7 @@ class GitHub:
         self.pulls = {"o/a": [pull("o/a", 10, body="Part of #1"), pull("o/a", 11, base="b10"), pull("o/a", 12, body="Closes #10")], "o/b": [pull("o/b", 1)]}
         self.issues = {"o/a": [issue, {"number": 10, "pull_request": {}}, {**issue, "number": 2, "title": "Без PR"}], "o/b": []}
         self.reviews, self.comments, self.checks, self.private = {}, [], ["success"], False
+        self.stone, self.items = {"title": "1.<0>", "state": "open", "html_url": "https://github.com/o/a/milestone/3", "due_on": "2099-12-31T00:00:00Z"}, []
         self.files, self.talk = ["desk/desk.py", "README.md"], {}
 
     def __call__(self, path, etag):
@@ -57,6 +58,10 @@ class GitHub:
         repo, second = f"{owner}/{name}", rest[0] if rest else ""
         if not rest:
             found = {"private": self.private}
+        elif second == "milestones":
+            found = self.stone
+        elif rest == ["issues"] and "milestone=" in path:
+            found = self.items
         elif rest == ["issues"]:
             found = self.issues[repo]
         elif rest == ["pulls"]:
@@ -99,13 +104,34 @@ class Base(unittest.TestCase):
 class Picture(Base):
     def test_a_pull_request_finds_its_issue(self):
         found = self.houses()
-        self.assertEqual([(found[k]["in"], found[k]["why"]) for k in ("o/a#10", "o/a#11", "o/a#12", "o/b#1")],
-                         [("o/a#1", "text"), ("o/a#1", "stack"), (None, None), ("mail", "plan")])      # 12 names a pull request, not an issue
+        self.assertEqual([[(x["in"], x["why"]) for x in found[k]["homes"]] for k in ("o/a#10", "o/a#11", "o/a#12", "o/b#1")],
+                         [[("o/a#1", "text")], [("o/a#1", "stack")], [], [("mail", "plan")]])      # 12 names a pull request, not an issue
         self.assertEqual((found["o/a#11"]["after"], found["o/b#1"]["after"]), (["o/a#10"], ["o/a#10"]))
 
     def test_an_example_in_code_is_no_link(self):
         self.github.pulls["o/a"] = [pull("o/a", 10, body="Write `Part of #1` or\n```\nCloses #1\n```")]
-        self.assertIsNone(self.houses()["o/a#10"]["in"])
+        self.assertEqual(self.houses()["o/a#10"]["homes"], [])
+
+    def test_the_ways_to_name_an_issue(self):
+        for text, found in (("Closes #1", ["o/a#1"]), ("Fixes #1, #2 and o/b#3.", ["o/a#1", "o/a#2", "o/b#3"]), ("Closes https://github.com/o/a/issues/2\nCloses #1", ["o/a#2", "o/a#1"]),
+                            ("Refs #1, and #1", ["o/a#1"]), ("Closes https://github.com/o/a/pull/2", []), ("Since #1, #2", []), (None, [])):
+            self.assertEqual(hub.links(text, "o/a"), found, text)
+
+    def test_a_pull_request_stands_with_each_of_its_issues(self):
+        self.yard.hub.plan = {**PLAN, "merge": ["o/a"], "directions": [{"id": "mail", "title": "Почта", "issue": None, "prs": ["o/a#10"]}]}
+        self.github.pulls["o/a"] = [pull("o/a", 10, body="Closes #1, #2", draft=False)]
+        self.houses()
+        self.assertEqual({v["id"]: [(h["why"], h["also"]) for h in v["houses"]] for v in self.yard.look() if any(h["id"] == "o/a#10" for h in v["houses"])},
+                         {"mail": [("plan", ["o/a#1", "o/a#2"])], "o/a#1": [("text", ["mail", "o/a#2"])], "o/a#2": [("text", ["mail", "o/a#1"])]})
+        self.assertIn("Относится и к: <a href=\"/at?id=mail\">Почта</a>", self.get("/at?id=o/a%231")[1])
+        self.assertEqual(self.yard.map("o/a#2")["houses"][0]["also"], ["mail", "o/a#1"])
+        self.assertEqual([self.get(p)[1].count("o/a#10\t") for p in ("/now", "/merge")], [1, 1])       # but it is one pull request
+        self.assertEqual(self.get("/path")[1].count("a#10</a>"), 1)
+
+    def test_a_picture_of_an_older_version_is_shown(self):
+        self.houses()
+        self.yard.hub.picture = {"at": 1, "villages": [], "roads": [], "houses": [{**{k: v for k, v in h.items() if k != "homes"}, "in": None} for h in self.yard.hub.picture["houses"]]}
+        self.assertEqual([self.get(p)[0] for p in ("/", "/at?id=none", "/road")], [200, 200, 404])
 
     def test_news_of_an_older_version_are_shown(self):
         with yard.hub.closing(self.yard.hub.database()) as db:
@@ -208,6 +234,111 @@ class Pages(Base):
 
     def test_unknown_addresses(self):
         self.assertEqual([self.get(p)[0] for p in ("/x", "/at?id=x", "/map?in=x")], [404] * 3)
+
+
+def item(n, state="open", title="", **more):
+    return {"number": n, "title": title or f"thing {n}", "state": state, "html_url": f"https://github.com/o/a/issues/{n}", "body": "", **more}
+
+
+def closed_pull(n, body="", merged="2026-12-01T00:00:00Z"):
+    return item(n, "closed", body=body, pull_request={"merged_at": merged})
+
+
+class Road(Base):
+    """The road to a milestone that exists on GitHub."""
+
+    def setUp(self):
+        super().setUp()
+        self.yard.hub.plan = {**PLAN, "merge": ["o/a"], "milestones": ["o/a/milestone/3", "o/x/milestone/1"]}
+        self.github.items = [item(1), item(2, title="Пусто <2>"), item(3, "closed"), item(4, "closed", state_reason="not_planned"),
+                             item(10, body="Part of #1", pull_request={"merged_at": None}, draft=True), closed_pull(20, "Closes #1, #3"), closed_pull(21), closed_pull(22, merged=None)]
+
+    def lines(self):
+        self.houses()
+        return [line.split("\t")[:3] for line in self.get("/milestone")[1].splitlines() if not line.startswith("#")]
+
+    def test_issues_houses_and_sums(self):
+        self.assertEqual(self.lines(), [["frame", "o/a#10", "o/a#1"], ["frame", "o/a#11", "o/a#1"], ["plot", "-", "o/a#2"], ["light", "o/a#20", "o/a#1,o/a#3"],
+                                        ["light", "o/a#21", "-"], ["gone", "o/a#22", "-"], ["dropped", "-", "o/a#4"]])
+        page = self.get("/road")[1]
+        self.assertIn("Срок 31 декабря 2099. Осталось: задач 2, PR 1. Сделано: задач 2, PR 2, ещё 1 закрыто без слияния.", page)
+        self.assertIn(page.partition("<p>Срок")[2].partition("</p>")[0], self.get("/")[1])
+        self.assertIn("Тот же дом стоит и во дворе a#3", page)
+        self.assertIn("Тот же дом стоит и во дворе a#1", page)
+        self.assertIn("Пусто &lt;2&gt;", page)
+        self.assertIn("Сам PR к вехе не приписан", page)                    # 11 is in the stack of 10, not in the milestone
+        self.assertNotIn("a#21", page)
+        self.assertIn("a#21", self.get("/road?rest=1")[1])
+        self.assertEqual([self.get(p)[0] for p in ("/road?id=o/a/milestone/3", "/road?id=o/x/milestone/1", "/milestone?id=x")], [200, 404, 404])
+        self.assertFalse([v for v in self.yard.look() if v["id"] == "o/a#3"])       # a closed issue of a milestone is no village
+
+    def test_the_roof_comes_from_merge_ready_and_new_code_takes_it_off(self):
+        self.github.pulls["o/a"][0]["draft"] = self.github.items[4]["draft"] = False
+        self.assertEqual(self.lines()[0][0], "walls")
+        checks = [{"id": i, "state": "clean", "text": "", "head": "sha10", "carried": False} for i in ("ci", "astra", "dsh", "codex")]
+        with open(os.path.join(self.yard.merge.folder, "10.json"), "w", encoding="utf-8") as f:
+            json.dump({"format": "fu-merge/1", "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "prs": [{"pr": "o/a#10", "head": "sha10", "answer": "YES", "checks": checks, "waivers": []}]}, f)
+        self.assertEqual(self.lines()[0][0], "roof")
+        self.github.pulls["o/a"][0]["head"]["sha"] = "new"
+        self.assertEqual(self.lines()[0][0], "walls")
+
+    def test_the_receipt_of_a_merged_one(self):
+        self.houses()
+        files = [{"filename": f"<{n}>.py", "status": s, "additions": 2, "deletions": 1} for n, s in enumerate(("added", "renamed", "removed"))]
+        answers = {"": {"title": "Fix <it>", "merged_at": "2026-12-20T22:46:59Z", "changed_files": 15, "head": {"sha": "a" * 40}, "user": {"login": "owner"}},
+                   "files": files, "commits": [{"commit": {"message": "x\n\nCo-Authored-By: Claude Opus 5.6 (claude 2) <a@b>\nCo-authored-by: Some Person <p@q>\nCo-Authored-By: Muse (cli 0.1)"}}]}
+        def read(path, stamp):
+            return answers[path.partition("?")[0].removeprefix("repos/o/a/pulls/20").strip("/")]
+        with mock.patch.object(self.yard.hub, "get", read):
+            page = self.get("/receipt?id=o/a%2320")[1]
+            for said in ("Claude, бот с моделью; Muse, бот с моделью", "Fix &lt;it&gt;", "новый &lt;0&gt;.py (+2, -1); изменён &lt;1&gt;.py (+2, -1); удалён", "и ещё 12",
+                         "Claude Opus 5.6; неизвестно", "<strong>Интернет:</strong> неизвестно", "<strong>Стоило:</strong> неизвестно", "Влит 20 декабря 2026, версия aaaaaaaa."):
+                self.assertIn(said, page)
+            self.assertNotIn("Person", page)
+            found = json.loads(self.get("/receipt?id=o/a%2320&format=json")[1])
+            self.assertEqual((found["format"], found["told_by"], found["cost"], found["with"]), ("fu-receipt/1", "github", None, [{"who": "Muse", "kind": "agent", "model": None}]))
+            answers["commits"] = []
+            self.assertIn("Кто сделал, неизвестно", self.get("/receipt?id=o/a%2320")[1])
+            self.assertEqual(self.get("/receipt?id=o/a%2320&format=json")[0], 404)
+            answers[""]["user"] = {"login": "dependabot[bot]"}
+            self.assertIn("dependabot, программа без модели", self.get("/receipt?id=o/a%2320")[1])
+        self.assertEqual([self.get(p)[0] for p in ("/receipt", "/receipt?id=o/a%2310", "/receipt?id=o/a%2322", "/receipt?id=x/y%231")], [404] * 4)     # only what is merged
+        self.github.down = OSError("down")
+        self.assertEqual(self.get("/receipt?id=o/a%2320")[0], 503)
+
+    def test_an_open_issue_whose_work_is_merged(self):
+        self.github.pulls["o/a"], self.github.items = [], [item(1), closed_pull(20, "Refs #1")]
+        self.houses()
+        self.assertIn("Задача открыта, хотя все её PR уже влиты", self.get("/road")[1])
+
+    def test_a_late_one_and_one_without_a_date(self):
+        for due, said in (("2020-01-02T00:00:00Z", "Срок 2 января 2020, он прошёл."), (None, "Срока нет.")):
+            self.github.stone["due_on"] = due
+            self.houses()
+            self.assertIn(said, self.get("/road")[1])
+
+    def test_no_answer_keeps_the_road_but_a_private_repository_loses_it(self):
+        self.houses()
+        self.github.down = OSError("down")
+        self.houses()
+        self.assertEqual(self.get("/road")[0], 200)
+        self.github.down, self.github.private = None, True
+        self.houses()
+        self.assertEqual(self.get("/road")[0], 404)
+
+    def test_a_large_milestone_is_shown_in_parts_and_nothing_is_lost(self):
+        self.github.items = [item(n, title="Ж" * 200) for n in range(100, 150)] + [{**closed_pull(n), "title": "Ж" * 200} for n in range(200, 300)]
+        self.houses()
+        for path, numbers in (("/road", range(100, 150)), ("/road?rest=1", range(200, 300))):
+            seen = set()
+            while path:
+                page = self.get(path)[1]
+                self.assertLess(len(page.encode()), 15_500, path)
+                seen |= {n for n in numbers if f"/issues/{n}\"" in page}
+                more = [x.partition('"')[0] for x in page.split('href="')[1:] if "from=" in x.partition('"')[0]]
+                path = more and more[0].replace("&amp;", "&")
+            self.assertEqual(seen, set(numbers))
+        self.assertLess(len(self.get("/milestone")[1].encode()), 15_500)
 
 
 class Way(Base):
