@@ -5,7 +5,10 @@ reports. How jobs are handed out: [docs/dispatch.md](../docs/dispatch.md).
 
 | File | What it is |
 |---|---|
-| `desk.py` | WSGI application of the desk, and the `town-desk` command of the owner |
+| `desk.py` | the desk: settings, database, journal, letters and the job list; import this one |
+| `desk_notes.py`, `desk_pool.py` | notes, requests and limits; the pool of tasks |
+| `desk_pages.py`, `desk_web.py`, `desk_public.py` | the pages; HTTP, sign-in and routes; what anybody may read |
+| `desk_owner.py` | the `town-desk` command of the owner |
 | `bots.py` | invitations, keys, and the `control-bot` command |
 | `hall.py` | the town hall: proposals, votes and their rules; the owner decides in [play](../play/README.md) |
 | `spend.py` | what paid models of all units may cost in a day, and one place at a time for each unit |
