@@ -19,6 +19,7 @@ works alone, as `unitctl-town ...`.
   worker NAME [ARGUMENTS]
                        a bot that takes tasks from the desk and sends reports (play/bot.py);
                        invite NAME first
+  agents check|up|down several such bots in containers, when Docker with Compose is here (agents.py)
   play [ARGUMENTS]     the same; ARGUMENTS are those of play/play.py, for a town without FreeUnit
   site                 the sites of this town; `site add drupal`, `site add wordpress`, `site remove NAME`
   share NAME           opens a site to the internet for an hour, after a yes; `share NAME off` closes it
@@ -48,7 +49,8 @@ import time
 import urllib.request
 import webbrowser
 
-import first                            # beside this file, also when a link was called
+import agents                           # beside this file, also when a link was called
+import first
 import share
 import sites
 
@@ -492,6 +494,7 @@ def main_parser():
     commands.add_parser("check")
     commands.add_parser("site").add_argument("words", nargs="*")
     commands.add_parser("play", add_help=False)
+    commands.add_parser("agents", add_help=False)
     one = commands.add_parser("share")
     one.add_argument("name", nargs="?")
     one.add_argument("off", nargs="?", choices=["off"])
@@ -528,6 +531,11 @@ def main(args):
                 known(town, rest[1])
             return code
         run(town, *words[a.command], rest)
+    if a.command == "agents":
+        try:
+            return agents.main(town, CONTROL, rest)
+        except agents.Failed as why:
+            die(why)
     if a.command in (None, "play"):
         return play(town, rest)
     if rest:
