@@ -40,6 +40,7 @@ class Api(BaseHTTPRequestHandler):
         step = "plan" if "Раздели задание" in prompt else "whole" if "Помощники сдали" in prompt else "part" if "Ты помощник" in prompt else "alone"
         with self.server.lock:
             self.server.seen.append((step, asked["model"], prompt))
+            self.server.bodies.append(asked)
         self.say(*self.server.answer(step, asked["model"], prompt))
 
     def say(self, status, value, **headers):
@@ -74,7 +75,7 @@ class Crew(unittest.TestCase):
         play.desk.job_file.kept = (None, None)
         self.town, self.game = play.serve(self.folder, 0)
         self.api = ThreadingHTTPServer(("127.0.0.1", 0), Api)
-        self.api.seen, self.api.answer, self.api.lock = [], usual, threading.Lock()
+        self.api.seen, self.api.bodies, self.api.answer, self.api.lock = [], [], usual, threading.Lock()
         for server in (self.town, self.api):
             threading.Thread(target=server.serve_forever, daemon=True).start()
             self.addCleanup(server.server_close)
@@ -240,6 +241,24 @@ class Crew(unittest.TestCase):
     def test_a_cut_answer_is_not_a_report(self):
         self.api.answer = lambda step, model, prompt: said("Начало", finish="length")
         self.assertIn("обрезанный", self.run_crew(hands=()))
+
+    def test_what_is_in_the_request(self):
+        """Every option that is for the service must be in the bytes that it gets."""
+        url = f"http://127.0.0.1:{self.api.server_port}"
+        self.assertEqual(self.run_crew("--effort", "low", "--tokens", "77", hands=()), "")
+        [plain] = self.api.bodies
+        self.assertEqual((plain["model"], plain["max_tokens"], plain["reasoning"]), ("free", 77, {"effort": "low"}))
+        self.assertNotIn("provider", plain, "a field of OpenRouter only")
+        self.game.settle(1, False)
+        self.api.bodies.clear()
+        with mock.patch.object(crew, "API", url):
+            self.assertEqual(self.run_crew("--cents", "9", head="cheap", hands=()), "")
+            self.game.settle(2, False)
+            self.assertEqual(self.run_crew("--may-learn", hands=()), "")
+        paid, open_ = self.api.bodies
+        self.assertNotIn("reasoning", paid, "without --effort the model decides")
+        self.assertEqual(paid["provider"], {"max_price": {"prompt": 1, "completion": 1}, "data_collection": "deny"})
+        self.assertEqual(open_["provider"], {"max_price": {"prompt": 0, "completion": 0}})
 
     def test_a_paid_model_needs_leave(self):
         self.assertIn("costs money", self.run_crew(head="cheap"))

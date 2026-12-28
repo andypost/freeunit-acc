@@ -169,9 +169,9 @@ class Models:
         if self.api == API:                         # no provider that takes more than the list says
             body["provider"] = {"max_price": {"prompt": price[0] * 1e6, "completion": price[1] * 1e6},
                                 **({} if self.kept else {"data_collection": "deny"})}
-        data = json.dumps(body, ensure_ascii=False).encode()
         if self.effort:
             body["reasoning"] = {"effort": self.effort}
+        data = json.dumps(body, ensure_ascii=False).encode()
         # A token has at least one byte.
         worst = round((len(data) * price[0] + self.tokens * price[1]) * 1e6 + 0.5) if any(price) else 0
         day = self.purse.reserve(worst)
