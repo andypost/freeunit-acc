@@ -36,6 +36,7 @@ import desk  # noqa: E402
 import news  # noqa: E402
 import pulse  # noqa: E402
 import screen  # noqa: E402
+import watch  # noqa: E402
 
 PORT = 8230
 PULSE = "https://freeunit.andypost.dev/control/bot/town.json"
@@ -54,11 +55,13 @@ runs AS (SELECT max(n) AS last, min(n) AS first, min(time) AS since, count(*) AS
 """
 ONLINE, BUSY = 20, 400                              # seconds without a word: a free bot is away, one with a task is lost
 BODY_MAX = 100_000
+WAITERS = 2                                         # readers of the events that may wait, of the 4 threads under FreeUnit
 EXAMPLES = ("ada", "bob", "eva")                    # the bots of the button "three bots"
 # None of them may run a command or read a file: a task is a stranger's text, and the codes of all bots are files here.
 BRAINS = {"claude": 'claude -p --tools "" --strict-mcp-config',
           "codex": "codex exec --skip-git-repo-check --ephemeral --ignore-user-config --sandbox read-only --disable shell_tool -",
           "pi": "pi -p --no-session --no-tools"}
+PURPOSE = "берёт задания с доски"
 RULES = "Не пиши в отчёт ключи и личные данные."
 STARTER = {
     "hello": ("Передай привет миру", "Поздоровайся с миром от своего имени."),
@@ -92,6 +95,7 @@ class Game:
         desk.JOBS = files.get("JOBS") or os.path.join(self.folder, "jobs.json")
         desk.TASKS = files.get("TASKS") or os.path.join(self.folder, "tasks.json")
         desk.SITE = f"127.0.0.1:{port}"
+        desk.SEE_ALL, desk.waiters = True, threading.Semaphore(WAITERS)
         self.lock = threading.Lock()                # of the two files and of self.running
         self.contact = {}                           # name: when it last asked the desk for anything
         self.running = {}                           # name: the process of a bot that this server started
@@ -123,8 +127,8 @@ class Game:
             raise Refused("Нужно короткое название задания, до 200 знаков.")
         self.add_tasks(lambda n: [(f"own-{n}", title, do or title)])
 
-    def new_bot(self, name):
-        """The bot and its code.  A bot that is here already keeps its code."""
+    def new_bot(self, name, **card):
+        """The bot and its code; card is what is known of the unit, see desk.units().  A bot that is here already keeps its code."""
         if not re.fullmatch(r"[a-z][a-z0-9-]{0,31}", name):
             raise Refused("Имя юнита: латинские буквы a-z, цифры и дефис, первая буква. Например, muse.")
         with self.lock:
@@ -143,8 +147,12 @@ class Game:
                     f.write(code)
             with open(desk.JOBS, encoding="utf-8") as f:
                 jobs = json.load(f)
-            if name not in jobs["bots"]:
-                jobs["bots"][name] = []             # no list of its own: it lives from the pool
+            before = json.dumps(jobs)
+            jobs["bots"].setdefault(name, [])       # no list of its own: it lives from the pool
+            if card:                                # what the owner wrote there stays, like the purpose
+                unit = jobs.setdefault("units", {}).setdefault(name, {})
+                unit.update({"purpose": PURPOSE, **unit, **card})
+            if json.dumps(jobs) != before:
                 save(desk.JOBS, jobs)
 
     def owner(self, program, *args):
@@ -167,15 +175,32 @@ class Game:
         """Run the bot here, so that nobody needs a terminal.  Only the commands of BRAINS, never one from the page."""
         if brain and (brain not in BRAINS or shutil.which(brain) is None):
             raise Refused("Программы для этой модели на компьютере нет. Поставьте её или выберите «Никто».")
-        self.new_bot(name)
+        self.new_bot(name, kind="agent" if brain else "script", runs="computer")
+        self.reap()
         with self.lock:
             if name in self.running and self.running[name].poll() is None:
                 raise Refused(f"{name} уже работает. Сначала остановите его.")
             self.running[name] = subprocess.Popen(self.command(name, PYTHON) + ["--with", str(os.getpid())] + (["--run", BRAINS[brain]] if brain else []),
                                                   stdin=subprocess.DEVNULL)
+        desk.unit_moves(name, "start", "owner")
+
+    def reap(self):
+        """Tell the town of bots that ended by themselves."""
+        with self.lock:
+            gone = {name: run.returncode for name, run in self.running.items() if run.poll() is not None}
+            for name in gone:
+                del self.running[name]
+        for name, status in gone.items():
+            desk.unit_moves(name, "stop", "failed" if status else "done")
+
+    def look(self):
+        """What the town sees now and then without being asked: its bots and its sites."""
+        self.reap()
+        desk.events.states("sites", watch.sites(self.folder))
 
     def stop(self, names):
         """Stop bots that run here.  A bot gives its task back; the rest is for one that could not."""
+        self.reap()
         with self.lock:
             gone = {name: self.running.pop(name) for name in names if name in self.running}
         for run in gone.values():
@@ -192,6 +217,8 @@ class Game:
                     desk.take_one(db, name, task, {"back": "1", "why": "other"})
                 self.contact.pop(name, None)
             db.execute("COMMIT")
+        for name in gone:
+            desk.unit_moves(name, "stop", "owner")
 
     def runs(self, name):
         return name in self.running and self.running[name].poll() is None
@@ -246,7 +273,7 @@ class Game:
                           "task": task, "sent": sent.get(name, 0), "runs": self.runs(name), "command": shlex.join(self.command(name))})
         found.sort(key=lambda b: ("works", "ready", "lost", "new", "away").index(b["state"]))
         return {"folder": self.folder, "bots": found, "tasks": [t for t in tasks if t["state"] != "done"] + [t for t in reversed(tasks) if t["state"] == "done"],
-                "ops": self.pulse.now(), "moves": moves[:SHOWN], "more": len(moves) > SHOWN, "examples": any(map(self.runs, EXAMPLES)),
+                "ops": self.pulse.now(), "sites": desk.events.read(source="sites")["events"][::-1], "moves": moves[:SHOWN], "more": len(moves) > SHOWN, "examples": any(map(self.runs, EXAMPLES)),
                 "local": {b["name"] for b in found if os.path.exists(os.path.join(self.codes, b["name"]))},   # for the page only
                 "brains": [{"name": n, "run": run, "here": shutil.which(n) is not None} for n, run in BRAINS.items()],
                 "python": sys.version.split()[0], "news": self.news(opened)}
@@ -333,6 +360,8 @@ class Game:
             text, kind = screen.as_text(self.state()), "text/plain"
         elif method == "GET" and path == "/news":
             text, kind = screen.news(self.news(opened), query.get("format", ""))
+        elif method == "GET" and path == "/events":
+            text = screen.events(desk.events.read()["events"][::-1], desk.units())
         elif method == "GET" and path == "/play.js":
             with open(os.path.join(HERE, "play.js"), encoding="utf-8") as f:
                 text, kind = f.read(), "text/javascript"
@@ -363,8 +392,10 @@ def from_environment():
     """The town that FreeUnit runs."""
     env = os.environ
     os.umask(0o077)
-    return Game(env["FU_PLAY_FOLDER"], int(env.get("FU_PLAY_PORT", PORT)), env.get("FU_PLAY_PULSE", PULSE),
+    game = Game(env["FU_PLAY_FOLDER"], int(env.get("FU_PLAY_PORT", PORT)), env.get("FU_PLAY_PULSE", PULSE),
                 {"DB": env.get("CONTROL_BOT_DB"), "JOBS": env.get("DESK_JOBS"), "TASKS": env.get("DESK_TASKS")})
+    watch.keep(game.look)
+    return game
 
 
 def application(environ, start_response):
@@ -406,6 +437,7 @@ def main(args):
         server, game = serve(a.folder, a.port, a.pulse)
     except OSError as why:
         sys.exit(f"play: port {a.port}: {why.strerror}. Is the game open already? Else choose another one with --port")
+    watch.keep(game.look)
     print(f"Город открыт: http://127.0.0.1:{a.port}/\nЗакрыть: Ctrl+C", flush=True)
     if not a.no_browser:
         threading.Thread(target=webbrowser.open, args=(f"http://127.0.0.1:{a.port}/",), daemon=True).start()

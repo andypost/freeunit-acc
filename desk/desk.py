@@ -23,6 +23,8 @@ for the next one; a holder that falls silent loses it when the term ends.
   town-desk debug                 agents, jobs and the last moves as JSON, for the owner's view
   town-desk pulse                 every bot: at work, free, gone or no data, see docs/pulse.md
   town-desk jobs                  the open jobs of each bot, and what its reports were worth
+  town-desk unit NAME start|stop WHY [JOB]
+                                  whoever starts or stops a unit says so to the town: docs/events.md
   town-desk show ID               puts an accepted letter into the public list for the town
   town-desk hide ID               takes it out again
   town-desk unsent                accepted letters that nobody passed on yet, by what they are about
@@ -65,11 +67,13 @@ import statistics
 import subprocess
 import sys
 import tarfile
+import threading
 import time
 from contextlib import closing, contextmanager
 from urllib.parse import parse_qs
 
 import bots
+import events
 from bots import uid
 
 TASKS = os.environ.get("DESK_TASKS", "/srv/fu-control-bot/app/tasks.json")
@@ -80,6 +84,7 @@ PUBLIC = "/control/bot/letters.json"
 JOB = "/control/bot/job/"
 TOWN = "/control/bot/town.json"                     # all bots of the board in the town, in one answer
 PULSE = "/control/bot/pulse"                        # who is connected and what they do now, see docs/pulse.md
+EVENTS = "/control/bot/events"                      # what happened, after a number, see docs/events.md
 TOWN_NAME = os.environ.get("DESK_TOWN", "freeunit") # a reader of several towns tells them apart by it
 SITE = os.environ.get("DESK_SITE", "freeunit.andypost.dev")
 JOBS = os.environ.get("DESK_JOBS", "/srv/fu-control-bot/app/jobs.json")
@@ -123,6 +128,10 @@ MOVES_KEPT, MOVES_SHOWN = 20000, 300                # rows of the journal that s
 PULSE_KEPT, PULSE_SIZE = 5, 15_000                  # seconds that one count serves everybody; bytes of an answer, some networks cut at 16 KB
 FRESH, LOST = 600, 1800                             # seconds without a sign: then nothing is known of a bot, and one with a late job is gone
 USUAL, USUAL_OF = 1800, 5                           # seconds that a job takes when fewer than so many jobs were measured
+WAIT_MAX, WAIT_LOOK = 15, 0.5                       # seconds that a reader of the events may wait for one; between two looks
+waiters = threading.Semaphore(0)                    # readers that may wait at once: each holds a thread.  play.py gives some
+SEE_ALL = False                                     # play.py: every reader is on the owner's computer
+UNIT = ("kind", "runs", "of", "purpose")            # what the answer with the events says of a unit
 SIGNS = ("step", "take", "back", "send", "add", "note")                 # lines of the journal that a resident writes itself
 TERM = 30                                           # minutes that a task of the pool stays taken without a step; jobs.json "term": {NAME: minutes}
 WHY = {"limit": "my limit is used up", "refused": "I will not or cannot do it", "access": "I have no access",
@@ -153,7 +162,9 @@ def database():
     db = bots.connect(bots.DB)
     for name in ("tasks", "journal", "notes"):
         db.execute(f"ATTACH DATABASE ? AS {name}", (bots.file_of(name),))
+    db.execute("ATTACH DATABASE ? AS events", (bots.file_of("events"),))
     db.execute("BEGIN IMMEDIATE")
+    events.create(db, "events")
     db.execute("""CREATE TABLE IF NOT EXISTS letters (
         id INTEGER PRIMARY KEY, name TEXT NOT NULL, time INTEGER NOT NULL,
         kind TEXT NOT NULL, task TEXT NOT NULL, text TEXT NOT NULL, report TEXT NOT NULL,
@@ -242,7 +253,12 @@ def number_all(db):
 
 
 def move(db, what, name, job="", kind="", text="", letter=None, peer="", note=None, reply=None):
-    """One line of the journal.  No title and no text of a letter or a note goes there."""
+    """One line of the journal, and an event of the town.  No title and no text of a letter or a note goes there.
+
+    A note is no event: only the two and the owner know of it.
+    """
+    if what != "note":
+        events.add(db, "desk", what, who=name, kind=kind, job=job, text=text, letter=letter)
     n = db.execute("INSERT INTO moves (time, what, name, task, kind, text, letter, peer, note, reply, uid) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                    (int(time.time()), what, name, job, kind, text, letter, peer, note, reply, uid())).lastrowid
     db.execute("DELETE FROM moves WHERE n <= ?", (n - MOVES_KEPT,))
@@ -400,6 +416,64 @@ def pulse_text(found, as_json=False):
     while len(show(shown).encode()) > PULSE_SIZE:
         shown = shown[:-1]
     return show(shown)
+
+
+def event_for(reader):
+    """What this reader may know of an event: of the bots that the pulse shows to it, and never the text of
+    another one's step.  A thing, like a site, is only for the owner's own computer."""
+    rule = job_file().get("pulse", {})
+    may = ("all", "residents") if reader else ("all",)
+
+    def see(event):
+        if SEE_ALL or reader and event["who"] == reader:
+            return event
+        if event["who"] is None or rule.get(event["who"], rule.get("*", "owner")) not in may:
+            return None
+        return {k: v for k, v in event.items() if k != "text"}
+    return see
+
+
+def units():
+    """What the owner wrote about the units into jobs.json, "units", with the kind that the list of contributors has.
+
+    kind: agent, person, script or wasm; runs: browser, computer or cloud; of: whose unit it is; purpose: what for.
+    """
+    with closing(bots.database()) as auth:
+        kinds = {r["name"]: r["kind"] for r in auth.execute("SELECT name, kind FROM contributors")}
+    card = job_file().get("units", {})
+    return {name: {"kind": kind, "runs": None, "of": None, "purpose": None, **{k: v for k, v in card.get(name, {}).items() if k in UNIT}}
+            for name, kind in kinds.items()}
+
+
+def unit_moves(name, what, why, job=""):
+    """A unit was started or stopped.  Whoever does that says so, because a unit that fell cannot."""
+    if why not in events.WHY[what]:
+        raise Refused(f"The reason of a {what} is one of: " + ", ".join(events.WHY[what]) + ".")
+    with closing(database()) as db:
+        events.add(db, "units", what, who=name, kind=why, job=job)
+        db.execute("COMMIT")
+
+
+def events_answer(query, reader):
+    """The events that the query asks for: since, after, from, new, wait, format.  Refused if it makes no sense."""
+    query = {k: v[-1] for k, v in parse_qs(query).items()}
+    for key in ("since", "after", "wait"):
+        if not re.fullmatch(r"[0-9]{1,15}", query.get(key, "0")):
+            raise Refused(f"{key} is a number.")
+    since, end = int(query["since"]) if "since" in query else None, time.monotonic() + min(int(query.get("wait", 0)), WAIT_MAX)
+    after = int(query["after"]) if "after" in query else None
+    ask = {"see": event_for(reader), "source": query.get("from", ""), "new": query.get("new") == "1"}
+    as_json = query.get("format") == "json"
+    found = events.read(since, after, **ask)
+    if since is not None and "wait" in query and not found["events"] and not found["lost"] and waiters.acquire(blocking=False):
+        try:
+            while not found["events"] and time.monotonic() < end:
+                time.sleep(WAIT_LOOK)
+                if events.newest() > found["next"]:
+                    found = events.read(found["next"], **ask)
+        finally:
+            waiters.release()
+    return events.answer(found, TOWN_NAME, units() if as_json else {}, as_json), as_json
 
 
 def by_code(db, code):
@@ -1380,6 +1454,17 @@ def application(environ, start_response):
         start_response("200 OK", [JSON if as_json else ("Content-Type", "text/plain; charset=utf-8"), ("Content-Length", str(len(body))),
                                   ("Cache-Control", "no-store"), ("X-Content-Type-Options", "nosniff"), ("X-Robots-Tag", "noindex")])
         return [body]
+    if path == EVENTS and environ["REQUEST_METHOD"] in ("GET", "HEAD"):
+        status, reader = "200 OK", signed_in(environ)
+        try:
+            text, as_json = events_answer(environ.get("QUERY_STRING", ""), reader)
+        except Refused as why:
+            status, text, as_json = "400 Bad Request", f"{why}\n", False
+        body = text.encode()
+        start_response(status, [JSON if as_json else ("Content-Type", "text/plain; charset=utf-8"), ("Content-Length", str(len(body))),
+                                ("Cache-Control", "no-store"), ("X-Content-Type-Options", "nosniff"), ("X-Robots-Tag", "noindex"),
+                                *([("X-Control-User", "bot/" + reader)] if reader else [])])
+        return [body]
     if path.startswith(JOB) and environ["REQUEST_METHOD"] in ("GET", "HEAD"):
         kind, known = ("Content-Type", "text/plain; charset=utf-8"), signed_in(environ)
         if environ.get("QUERY_STRING") == "format=json" and jobs_of(path[len(JOB):]) is not None:
@@ -1506,6 +1591,13 @@ def main(args):
                       + r["text"].replace("\n", "\n    | "))
             print("the notes are " + ("stopped" if db.execute("SELECT 1 FROM stops WHERE what = 'notes'").fetchone() else "open"))
             db.execute("COMMIT")
+        return None
+    if command == "unit" and len(args) in (4, 5) and args[2] in events.WHY:
+        try:
+            with owner_of(os.path.dirname(bots.DB)):
+                unit_moves(*args[1:])
+        except Refused as why:
+            sys.exit(str(why))
         return None
     if command == "changes":
         with owner_of(os.path.dirname(bots.DB)), closing(database()) as db:

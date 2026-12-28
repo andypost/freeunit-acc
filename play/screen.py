@@ -10,6 +10,7 @@ import json
 import time
 
 ROOM = 15_000                                       # bytes of one answer; the headers need the rest of 16 KB
+SITES_ROOM = 900
 BOTS_ROOM, TASKS_ROOM, PART = 1700, 2500, 10_000    # bytes of a list, and of one part of a report
 EVENTS = 10                                         # events in the text for curl
 VERBS = {"read": "читает", "search": "ищет", "run": "запускает", "write": "говорит", "wait": "ждёт", "done": "закончил"}
@@ -112,6 +113,53 @@ def ops(found):
                                                      "Юнитов на доске нет." if found["known"] else "Свежих данных нет.")
 
 
+SITE_STATES = {"works": "работает", "starts": "запускается", "trouble": "отвечает с ошибкой", "off": "не отвечает", "nodata": "нет данных"}
+UNIT_KINDS = {"agent": "бот", "person": "человек", "script": "скрипт", "wasm": "WebAssembly"}
+UNIT_RUNS = {"browser": "в браузере", "computer": "на компьютере", "cloud": "в облаке"}
+START = {"task": "для задания", "schedule": "по расписанию", "owner": "хозяином", "event": "в ответ на событие"}
+STOP = {"done": "закончил работу", "owner": "остановлен хозяином", "limit": "остановлен, лимит исчерпан", "failed": "упал", "silent": "пропал"}
+
+
+def event_line(ev):
+    """One event of the town: its last time, how often it came, and who or what."""
+    what, kind, letter = ev["what"], ev.get("kind") or ev.get("why", ""), ev.get("letter")
+    job = f", задание {ev['job']}" if ev.get("job") else ""
+    if "thing" in ev:
+        name = "сайт " + ev["thing"] if ev["from"] == "sites" else ev["thing"]
+        text = "убран из города" if kind == "removed" else ("снова " if kind == "again" else "") + SITE_STATES.get(what, what)
+        text += f", код {kind}" if kind.isdigit() else ", слишком медленно" if kind == "timeout" else ""
+    else:
+        name = ev["who"] or "город"
+        text = {"start": f"запущен {START.get(kind, '')}{job}", "stop": STOP.get(kind, "остановлен") + job, "step": VERBS.get(kind, kind) + job,
+                "take": "берёт" + job[1:], "back": ("замолчал, свободно" if kind == "silent" else "возвращает") + job[1:],
+                "send": f"сдаёт отчёт {letter}{job}", "add": f"дополняет отчёт {letter}{job}", "ask": f"получает вопрос по отчёту {letter}",
+                "accept": f"отчёт {letter} принят", "refuse": f"отчёт {letter} возвращён"}.get(what, what)
+        text += f": {ev['text']}" if ev.get("text") else ""
+    at, often = when({"times": 1, **ev})
+    return (f'<li><time datetime="{time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(ev["at"]))}">{at}</time>{often} '
+            f'<strong>{e(name)}</strong> {"Поломка: " if ev.get("bad") else ""}{e(text)}</li>')
+
+
+def sites(found):
+    """The news of the sites of this town, the newest first."""
+    return "<h2>Сайты города</h2>" + listed("sites", map(event_line, found), SITES_ROOM, "Событий о сайтах ещё нет.") + '<p><a href="/events">Все события города</a></p>'
+
+
+def unit_line(name, u):
+    kind = ", ".join(x for x in (UNIT_KINDS.get(u["kind"], u["kind"]), UNIT_RUNS.get(u["runs"], "")) if x)
+    return f"<li><strong>{e(name)}</strong>: {e(kind)}" + (f". Назначение: {e(u['purpose'])}" if u["purpose"] else "") + "</li>"
+
+
+def events(found, units):
+    """Everything that happened lately, of units and sites together."""
+    there = {ev["who"] for ev in found}
+    return page("События города", '<p>Новые сверху. Время это последний раз, рядом сколько раз событие повторилось.</p>'
+                + listed("events", map(event_line, found), ROOM - 6000, "Пока тихо.")
+                + "<h2>Кто это</h2>" + listed("units", (unit_line(n, u) for n, u in units.items() if n in there), 2500, "Юнитов в этих событиях нет.")
+                + '<p><a href="/events">Обновить</a>. <a href="/#now">Назад в город</a></p>'
+                '<p>Программам и curl: <a href="/control/bot/events">/control/bot/events</a>, а с <code>?format=json&amp;since=НОМЕР</code> только то, что новее.</p>')
+
+
 def task_line(t):
     who = e(t["bot"])
     text = {"free": "свободно" if t["starter"] else "свободно, ждёт бота с моделью", "taken": f"делает {who}", "done": f"сделал {who}"}[t["state"]]
@@ -166,6 +214,7 @@ def home(state, chosen="", brain="", command=False, notice="", form=None):
 <h2>Юниты</h2>
 {listed("bots", (bot_line(b, state["local"]) for b in state["bots"]), BOTS_ROOM, "Юнитов ещё нет.")}
 {ops(state["ops"])}
+{sites(state["sites"])}
 <h2 id="own">Подключить своего бота</h2>
 <form method="post" action="/bots">
 <label for="name">Имя: латинские буквы, цифры, дефис</label>
@@ -292,6 +341,7 @@ def as_json(state):
     if state["ops"] is not None:
         shown, out = lines(state["ops"]["bots"], BOTS_ROOM)
         found["ops"] = {**state["ops"], "bots": shown, "bots_left_out": out}
+    found["sites"], _ = lines(state["sites"], SITES_ROOM)
     found["moves"], left = lines(state["moves"], ROOM - 200 - len(json.dumps(found, ensure_ascii=False).encode()))
     found["older"] = f"/state?before={found['moves'][-1]['n']}" if found["moves"] and (left or state["more"]) else None
     return json.dumps(found, ensure_ascii=False)

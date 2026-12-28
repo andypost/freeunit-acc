@@ -40,7 +40,7 @@
       const r = await fetch(location.pathname + location.search);
       if (!r.ok) throw new Error(r.status);
       const page = new DOMParser().parseFromString(await r.text(), 'text/html');
-      for (const id of ['news', 'feed', 'older', 'bots', 'ops', 'tasks']) if ($(id)) sync($(id), page.getElementById(id));
+      for (const id of ['news', 'feed', 'older', 'bots', 'ops', 'sites', 'tasks']) if ($(id)) sync($(id), page.getElementById(id));
       hear(page.getElementById('feed'));
       say(page.getElementById('line').textContent);
     } catch (e) {

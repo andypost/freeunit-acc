@@ -147,12 +147,13 @@ The tables grow in their own ways, so they are in files of one folder:
 | `tasks.db` | `takes` | jobs taken |
 | `journal.db` | `moves` | every move and step, at most 20000 rows |
 | `notes.db` | `notes`, `stops` | notes between residents |
+| `events.db` | `events`, `cut` | what happens in the town, at most 5000 rows ([events.md](events.md)) |
 
 `jobs.json`, `tasks.json` and `state.json` stay as they are.
 
 **Transactions.** Sign-in (`auth.db`) and the action of a request are two
 transactions. A new key or a counted visit stays when the action then fails.
-The four other files are attached to one connection and change in one
+The five other files are attached to one connection and change in one
 transaction: a letter, the end of its take and the journal line are written
 together or not at all. SQLite does this across files only without a
 write-ahead log. To turn WAL on, first order these writes and make them safe
