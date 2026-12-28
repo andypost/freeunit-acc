@@ -33,6 +33,7 @@ sys.path[1:1] = [HERE, os.path.join(HERE, "..", "desk")]
 import bot  # noqa: E402
 import bots  # noqa: E402
 import desk  # noqa: E402
+import news  # noqa: E402
 import pulse  # noqa: E402
 import screen  # noqa: E402
 
@@ -82,7 +83,7 @@ def save(path, value):
 class Game:
     def __init__(self, folder, port, source="", files=None):
         """files: DB, JOBS and TASKS of a town that has them elsewhere; else they are in the folder."""
-        self.pulse = pulse.Pulse(source)
+        self.pulse, self.paper = pulse.Pulse(source), news.News()
         self.folder, self.port = os.path.abspath(folder), port
         self.codes = os.path.join(self.folder, "codes")
         os.makedirs(self.codes, mode=0o700, exist_ok=True)
@@ -207,7 +208,15 @@ class Game:
 
     # ---------- what the player sees ----------
 
-    def state(self, before=0):
+    def news(self, opened=False, asked=False):
+        """The morning news.  opened: a person opened the page; asked: gather them now."""
+        titles = {**{i: t["title"] for i, t in desk.tasks().items()}, **{j["id"]: j["title"] for jobs in desk.job_file()["bots"].values() for j in jobs}}
+        with closing(desk.database()) as db:
+            found = self.paper.now(db, titles, self.folder, opened, asked)
+            db.execute("COMMIT")
+        return found
+
+    def state(self, before=0, opened=False):
         """Everything of the page.  before: only moves with a smaller number."""
         file, now = desk.job_file(), time.time()
         pool = desk.pool()
@@ -240,7 +249,7 @@ class Game:
                 "ops": self.pulse.now(), "moves": moves[:SHOWN], "more": len(moves) > SHOWN, "examples": any(map(self.runs, EXAMPLES)),
                 "local": {b["name"] for b in found if os.path.exists(os.path.join(self.codes, b["name"]))},   # for the page only
                 "brains": [{"name": n, "run": run, "here": shutil.which(n) is not None} for n, run in BRAINS.items()],
-                "python": sys.version.split()[0]}
+                "python": sys.version.split()[0], "news": self.news(opened)}
 
     def act(self, path, form):
         """Do what the form says and return the address to go to, or None."""
@@ -264,6 +273,9 @@ class Game:
                 if not self.runs(name):
                     self.start(name)
             return "/#now"
+        if path == "/news":
+            self.news(asked=True)
+            return "/news"
         if path == "/stop":
             self.stop([form.get("name", "")])
             return "/#now"
@@ -289,6 +301,9 @@ class Game:
         status, text, kind, more = "200 OK", None, "text/html", []
         query = {k: v[0] for k, v in parse_qs(environ.get("QUERY_STRING", "")).items()}
 
+        # A person opened the page, not its script or a program.
+        opened = environ.get("HTTP_SEC_FETCH_DEST") == "document"
+
         def number(name, default):
             return int(query[name]) if re.fullmatch(r"[0-9]{1,9}", query.get(name, "")) else default
 
@@ -311,11 +326,13 @@ class Game:
                 except Refused as why:
                     status, text = "422 Unprocessable Content", screen.home(self.state(), notice=str(why)[:300], form=form)
         elif method == "GET" and path == "/":
-            text = screen.home(self.state(number("before", 0)), query.get("bot", ""), query.get("brain", ""), query.get("how") == "terminal")
+            text = screen.home(self.state(number("before", 0), opened), query.get("bot", ""), query.get("brain", ""), query.get("how") == "terminal")
         elif method == "GET" and path == "/state":
             text, kind = screen.as_json(self.state(number("before", 0))), "application/json"
         elif method == "GET" and path == "/now":
             text, kind = screen.as_text(self.state()), "text/plain"
+        elif method == "GET" and path == "/news":
+            text, kind = screen.news(self.news(opened), query.get("format", ""))
         elif method == "GET" and path == "/play.js":
             with open(os.path.join(HERE, "play.js"), encoding="utf-8") as f:
                 text, kind = f.read(), "text/javascript"

@@ -20,6 +20,7 @@ python3 play/play.py          # opens http://127.0.0.1:8230/
 | `play.py` | the server, only on 127.0.0.1; it runs the unchanged `../desk/desk.py` |
 | `screen.py` | the pages |
 | `pulse.py` | reads who does what in another town |
+| `news.py` | the morning news, counted from the journal of the desk |
 | `play.js` | brings new lines without a reload; every page works without it |
 | `bot.py` | the bot, also for another desk |
 | `tests/` | `python3 -I -m unittest discover -s play/tests` |
@@ -67,6 +68,23 @@ lists, forms and words instead of colours. New events are read aloud only when
 ```sh
 curl http://127.0.0.1:8230/now
 ```
+
+**The morning news.** The first line of the page and the third of `/now` say what
+broke in the night and what was done; what broke always comes first. `/news` has
+the list; each fact names its source, a report by a link. No model writes it and nothing is
+stored: it is counted from the journal of the desk.
+
+```sh
+curl 'http://127.0.0.1:8230/news?format=text'          # or format=json, fu-news/1
+curl -X POST -H 'Origin: http://127.0.0.1:8230' http://127.0.0.1:8230/news          # gather them now
+```
+
+A night begins at 20:00 and ends when a person first opens the page after 5:00,
+at noon at the latest. Broken is: the nightly check failed (letter of `night`), a
+unit fell silent, ran out of its limit, had no access or could not do its task,
+rain or storm over the sites, and an alarm. An alarm is a step that starts with
+`Тревога: `; `Тревога снята: ` with the same words ends it. Any other text is not
+an alarm. What was repaired since is counted apart. A source without data says so.
 
 The page also shows the town on FreeUnit Ops. It reads the open board there,
 `town.json`, at most every 30 seconds and only while somebody looks. The board

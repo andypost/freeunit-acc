@@ -153,6 +153,7 @@ def home(state, chosen="", brain="", command=False, notice="", form=None):
 
     def body(feed):
         return f"""
+<div id="news"><p>{e(state["news"]["text"])} <a href="/news">Откуда эти новости</a></p></div>
 <p id="line">На связи юнитов: {online}. Свободных заданий: {free}.</p>
 <p>Чтобы посмотреть, как всё работает, нажмите «Позвать трёх ботов для примера».
 Потом можно <a href="#own">подключить своего бота</a> и <a href="#todo">дать ему задание</a>.</p>
@@ -223,10 +224,54 @@ def letter(r, task, part):
                 + (answers(r["id"]) if r["state"] == "waiting" else "") + '<p><a href="/#now">Назад в город</a></p>')
 
 
+def news_line(item):
+    """One fact in words, without its source."""
+    if "title" in item:
+        state = {"accepted": "принят", "refused": "возвращён", "waiting": "ждёт вашего ответа"}.get(item["state"], "ждёт ответа юнита")
+        return f"{item['who']}: «{item['title']}», {state}"
+    return item["text"] + (f" (повторов: {item['times']})" if item["times"] > 1 else "")
+
+
+NEWS = (("broken", "Сломалось", "Поломок не видно."), ("fixed", "Сломалось и уже исправлено", ""), ("done", "Сделано", "Отчётов нет."))
+
+
+def news(found, form=""):
+    """(answer, type) of the morning news: a page, or for curl ?format=text and ?format=json.  Every fact names its source."""
+    room, lists = ROOM - 5500, {}
+    for key, _, _ in NEWS:                          # what broke gets its place first
+        shown, left = fit((json.dumps(i, ensure_ascii=False) + e(news_line(i)) for i in found[key]), room)
+        room -= sum(len(line.encode()) for line in shown)
+        lists[key], lists[key + "_left_out"] = found[key][:len(shown)], left
+    if form == "json":
+        return json.dumps({**found, **lists}, ensure_ascii=False) + "\n", "application/json"
+
+    def at(item):
+        return time.strftime("%H:%M", time.localtime(item["at"]))
+    if form == "text":
+        text = found["text"] + "\n"
+        for key, title, _ in NEWS:
+            if lists[key]:
+                text += f"\n{title}\n" + "".join(f"{at(i)} {news_line(i)} ({i['source']})\n" for i in lists[key])
+                text += f"И ещё {lists[key + '_left_out']}.\n" if lists[key + "_left_out"] else ""
+        return text + "\nИсточники\n" + "".join(f"{s['name']}: {s['text']}\n" for s in found["sources"]), "text/plain"
+
+    def line(i):
+        source = f'<a href="/letter/{i["letter"]}">{e(i["source"])}</a>' if i["letter"] else e(i["source"])
+        return f"<li>{at(i)} {e(news_line(i))} ({source})</li>"
+    body = f"<p>{e(found['text'])}</p>"
+    for key, title, empty in NEWS:
+        if lists[key] or empty:
+            more = f"<li>И ещё {lists[key + '_left_out']}.</li>" if lists[key + "_left_out"] else ""
+            body += f"<h2>{title}</h2><ul>{''.join(map(line, lists[key])) or f'<li>{empty}</li>'}{more}</ul>"
+    body += "<h2>Источники</h2><ul>" + "".join(f"<li>{e(s['name'])}: {e(s['text'])}</li>" for s in found["sources"]) + "</ul>"
+    return page("Утренние новости", body + button("/news", "Собрать новости сейчас") + '<p><a href="/">В город</a></p>'
+                '<p>Для curl: <a href="/news?format=text">текст</a>, <a href="/news?format=json">JSON</a>.</p>'), "text/html"
+
+
 def as_text(state):
     """Who is here and what they do, one line for each, and the last events, for curl and for a quick look."""
     lines = [f"{b['name']}: {BOT_STATES[b['state']]}{named(b['task'])}\n" for b in state["bots"]] or ["Юнитов ещё нет.\n"]
-    text = f"Мой город\nПапка: {state['folder']}\n" + "".join(fit(lines, ROOM // 3)[0])
+    text = f"Мой город\nПапка: {state['folder']}\n{state['news']['text']}\n" + "".join(fit(lines, ROOM // 3)[0])
     if state["ops"] is not None:
         lines = [f"{b['name']}: {OPS_STATES[b['state']]}{named(b['task'])}\n" for b in state["ops"]["bots"]]
         text += "\nГород на FreeUnit Ops\n" + ("".join(fit(lines, ROOM // 2)[0]) or ("Юнитов на доске нет.\n" if state["ops"]["known"] else "Свежих данных нет.\n"))
@@ -240,7 +285,8 @@ def as_json(state):
     def lines(items, room):
         shown, left = fit((json.dumps(i, ensure_ascii=False) + ", " for i in items), room)
         return list(items)[:len(shown)], left
-    found = {"format": "fu-play/1", "folder": state["folder"], "examples": state["examples"]}
+    found = {"format": "fu-play/1", "folder": state["folder"], "examples": state["examples"],
+             "news": {"text": state["news"]["text"], "more": "/news?format=json"}}
     for key, room in (("bots", BOTS_ROOM), ("tasks", TASKS_ROOM)):
         found[key], found[key + "_left_out"] = lines(state[key], room)
     if state["ops"] is not None:
