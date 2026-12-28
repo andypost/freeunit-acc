@@ -175,7 +175,7 @@ class Page(Base):
     def test_a_used_up_limit_loses_no_answer_to_the_town_hall(self):
         self.service.left, self.service.wait = 0, 1
         think.keep("groq", stand_in.KEYS["groq"])
-        desk = mock.Mock(**{"hall.return_value": {"asked": {"n": 1, "what": "propose"}, "proposals": []}, "tasks.return_value": []})
+        desk = mock.Mock(**{"hall.return_value": {"asked": {"n": 1, "what": "propose"}, "proposals": []}, "look.return_value": {}})
         desk.name = "helper"
         command = [sys.executable, os.path.join(os.path.dirname(HERE), "think.py"), "groq"]
         test_play.play.bot.live(desk, command, 0, 1, True, ["FU_THINK_URL"])
