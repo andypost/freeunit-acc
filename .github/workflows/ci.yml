@@ -117,6 +117,28 @@ jobs:
       - name: Tests
         run: python3 -I -m unittest discover -s desk/tests -v
 
+  # The checks of the town.  The way through a real FreeUnit is not run here:
+  # it needs the wasm-wasi-component module, see docs/checks.md.
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    defaults:
+      run:
+        working-directory: checks/page
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Rust target
+        run: rustup target add wasm32-wasip2
+
+      - name: Rules
+        run: cargo test --locked
+
+      - name: Build the component
+        run: |
+          cargo build --release --target wasm32-wasip2 --locked
+          sha256sum target/wasm32-wasip2/release/page_check.wasm
+
   # The static variant: a released FreeUnit serves the page with its `share`
   # route.  The package is a release asset; its hash is pinned here and
   # checked before it is installed.  The container is a throw-away Debian

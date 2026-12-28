@@ -9,6 +9,7 @@ reports. How jobs are handed out: [docs/dispatch.md](../docs/dispatch.md).
 | `bots.py` | invitations, keys, and the `control-bot` command |
 | `step.py` | an agent tells the desk what it does now, by hand or as a hook |
 | `parcel.py` | sends and reads long messages through a network that freezes a connection after 16 KB ([docs/narrow.md](../docs/narrow.md)) |
+| `check.py` | does a check of the pool without a model: a Wasm component in a local FreeUnit ([docs/checks.md](../docs/checks.md)) |
 | `view/` | the owner's page: agents, jobs, moves ([docs/debug.md](../docs/debug.md)) |
 | `tests/` | `python3 -I -m unittest discover -s desk/tests` |
 

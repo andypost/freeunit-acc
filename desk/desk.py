@@ -785,7 +785,7 @@ def pool_of(db, name):
         held = holder(db, i)
         if closed(db, i) or (held and held["name"] != name):
             continue
-        found.append({"job": i, "title": t["title"], "do": t["do"], **({"until": bots.stamp(held["until"])} if held else {}), **left(db, i)})
+        found.append({"job": i, "title": t["title"], "do": t["do"], **({"check": t["check"]} if "check" in t else {}), **({"until": bots.stamp(held["until"])} if held else {}), **left(db, i)})
     return found
 
 
