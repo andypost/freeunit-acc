@@ -491,9 +491,9 @@ class Process:
 
 
 class Pages(Base):
-    def ask(self, show, path="/", query="", method="GET"):
+    def ask(self, show, path="/", query="", method="GET", host="127.0.0.1:8242"):
         found = {}
-        body = b"".join(show({"REQUEST_METHOD": method, "PATH_INFO": path, "QUERY_STRING": query}, lambda code, headers: found.update(code=code, **dict(headers))))
+        body = b"".join(show({"REQUEST_METHOD": method, "PATH_INFO": path, "QUERY_STRING": query, "HTTP_HOST": host}, lambda code, headers: found.update(code=code, **dict(headers))))
         return found, body.decode()
 
     def test_the_pages_are_small_and_a_title_is_only_text(self):
@@ -514,6 +514,12 @@ class Pages(Base):
         self.assertGreater(routes["left_out"], 0)
         self.assertNotIn("said", routes["items"][0])
         self.assertEqual(self.ask(show, "/", method="POST")[0]["code"], "404 Not Found")
+
+    def test_only_this_computer_reads_them(self):
+        show = page.Page(self.folder, SETTINGS, PLAN)
+        for path in ("/", "/gates", "/routes"):
+            for host, code in (("localhost:8242", "200 OK"), ("127.0.0.1", "200 OK"), ("example.org:8242", "403 Forbidden"), ("127.0.0.1.example.org", "403 Forbidden"), ("", "403 Forbidden")):
+                self.assertEqual(self.ask(show, path, host=host)[0]["code"], code, (path, host))
 
     def test_gates_as_the_neighbours_show_them(self):
         gate = self.gate(GitHub(issue(1)))

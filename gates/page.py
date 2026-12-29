@@ -25,7 +25,7 @@ sys.path[1:1] = [HERE, os.path.join(HERE, "..", "yard"), os.path.join(HERE, ".."
 import keeper  # noqa: E402
 import money  # noqa: E402
 from screen import ROOM, STYLE, e, fit  # noqa: E402
-from yard import Quiet, Server, ago  # noqa: E402
+from yard import LOCAL, Quiet, Server, ago  # noqa: E402
 
 FILES = ("known", "trust", "town", "key-file")
 SILENT = 200                                            # seconds; one question to a unit takes 60 at most
@@ -136,7 +136,9 @@ class Page:
         def number(key):
             return int(form[key]) if form.get(key, "").isascii() and form.get(key, "").isdigit() else 0
         code, kind = "200 OK", "text/html"
-        if env["REQUEST_METHOD"] not in ("GET", "HEAD") or env.get("PATH_INFO") not in ("/", "/routes", "/gates"):
+        if not LOCAL.fullmatch(env.get("HTTP_HOST", "")):
+            code, kind, body = "403 Forbidden", "text/plain", "only for this computer\n"
+        elif env["REQUEST_METHOD"] not in ("GET", "HEAD") or env.get("PATH_INFO") not in ("/", "/routes", "/gates"):
             code, kind, body = "404 Not Found", "text/plain", "no such page\n"
         elif env["PATH_INFO"] == "/":
             body = self.page(number("from"))

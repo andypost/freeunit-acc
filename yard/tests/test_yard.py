@@ -96,7 +96,7 @@ class Base(unittest.TestCase):
     def get(self, path, method="GET", body=b"", **env):
         path, _, query = path.partition("?")
         codes = []
-        found = self.yard({"REQUEST_METHOD": method, "PATH_INFO": path, "QUERY_STRING": query, "CONTENT_LENGTH": str(len(body)), "wsgi.input": io.BytesIO(body), **env},
+        found = self.yard({"REQUEST_METHOD": method, "PATH_INFO": path, "QUERY_STRING": query, "CONTENT_LENGTH": str(len(body)), "wsgi.input": io.BytesIO(body), "HTTP_HOST": "127.0.0.1:8241", **env},
                           lambda code, headers: codes.append(int(code[:3])))
         return codes[0], b"".join(found).decode()
 
@@ -431,6 +431,21 @@ print(json.dumps({{"format": "fu-merge/1", "at": time.strftime("%Y-%m-%dT%H:%M:%
         self.assertIsNone(self.houses()["o/a#10"]["way"]["answer"])         # no answer now, so the old YES is gone
 
 
+class Names(Base):
+    PAGES = ("/", "/map", "/now", "/road", "/nothing")
+
+    def test_a_page_under_another_name_gets_nothing(self):
+        self.houses()
+        for name in ("evil.example", "evil.example:8241", "127.0.0.1.evil.example", "localhost.evil.example:8241", "127.0.0.1:8241@evil.example", ""):
+            for path in self.PAGES:
+                self.assertEqual(self.get(path, HTTP_HOST=name), (403, "only for this computer\n"), (name, path))
+
+    def test_the_names_of_this_computer(self):
+        self.houses()
+        for name in ("127.0.0.1", "127.0.0.1:8241", "localhost", "localhost:8241"):
+            self.assertEqual([self.get(path, HTTP_HOST=name)[0] != 403 for path in self.PAGES], [True] * len(self.PAGES), name)
+
+
 class Hook(Base):
     def send(self, body, kind="issue_comment", key="d1", secret=None, **env):
         body = body if isinstance(body, bytes) else json.dumps(body).encode()
@@ -447,6 +462,10 @@ class Hook(Base):
         self.assertEqual(self.send(self.comment, key="d2"), (202, "nothing new\n"))
         self.assertFalse(self.yard.hub.wake.is_set())
         self.assertEqual([(n["item"], n["bot"], n["action"]) for n in self.yard.hub.news(9)], [("o/a#10", "Claude Opus 5.6", "created")])
+
+    def test_a_webhook_comes_under_the_name_of_its_tunnel(self):
+        self.assertEqual(self.send(self.comment, HTTP_HOST="x.example.org")[0], 202)
+        self.assertEqual(self.send(self.comment, secret="other", HTTP_HOST="x.example.org")[0], 403)
 
     def test_what_is_refused(self):
         self.assertEqual(self.send(self.comment, secret="other")[0], 403)

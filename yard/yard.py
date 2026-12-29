@@ -10,6 +10,7 @@ Without a flag it asks GitHub for the news by itself.  --hook takes them from a 
 import argparse
 import json
 import os
+import re
 import secrets
 import shutil
 import subprocess
@@ -30,6 +31,8 @@ import receipt  # noqa: E402
 from screen import OPS_STATES, ROOM, STYLE, e, fit  # noqa: E402
 
 BODY_MAX = 5_000_000                                # of an event
+# The names of this computer.  A page of the internet can give a name of its own the address 127.0.0.1 and read us under it.
+LOCAL = re.compile(r"(127\.0\.0\.1|localhost)(:[0-9]+)?")
 BUSY = ("taken", "asked", "sent", "works", "thinks", "long", "gone")
 NONE = "none"                                       # the address of the place for pull requests without an issue
 STATES = {"starts": "черновик", "works": "открыт", "trouble": "есть препятствие", "nodata": "ещё не прочитан"}
@@ -419,9 +422,11 @@ class Yard:
         path, form = env.get("PATH_INFO", "/"), {k: v[0] for k, v in parse_qs(env.get("QUERY_STRING", "")).items()}
         first = int(form["from"]) if form.get("from", "").isascii() and form.get("from", "").isdigit() else 0
         code, kind, found = 200, "text/html", None
-        if env["REQUEST_METHOD"] == "POST":
+        if env["REQUEST_METHOD"] == "POST":     # a webhook comes under the name of its tunnel, and its signature is checked
             code, found = self.take(env) if path == "/hook" else (404, "no such page\n")
             kind = "text/plain"
+        elif not LOCAL.fullmatch(env.get("HTTP_HOST", "")):
+            code, kind, found = 403, "text/plain", "only for this computer\n"
         elif path == "/":
             found = self.home(first)
         elif path == "/at":
