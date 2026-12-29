@@ -107,15 +107,77 @@ jobs:
         if: failure()
         run: cat "${{ runner.temp }}/control-serve.log" 2>/dev/null || true
 
-  # The desk of the town: how it hands out jobs.  Standard library only.
+  # The desk of the town and the friends page.  Standard library only.
   desk:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
 
       - name: Tests
         run: python3 -I -m unittest discover -s desk/tests -v
+
+      - name: Tests of the friends page
+        run: python3 -I -m unittest discover -s friends/tests -v
+
+      # Without a unitd here; the tests that start one are skipped.
+      - name: Tests of unitctl-town
+        run: python3 -I -m unittest discover -s town/tests -v
+
+      - name: Tests of the game for one player
+        run: python3 -I -m unittest discover -s play/tests -v
+
+      - name: Tests of the yard
+        run: python3 -I -m unittest discover -s yard/tests -v
+
+      # Ubuntu lets no ordinary program make the namespaces that the walls of a house need.
+      - name: Tests of the houses
+        run: |
+          sudo apt-get update -q && sudo apt-get install -qy bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          FU_NEED_WALLS=1 python3 -I -m unittest discover -s houses/tests -v
+
+      # The browser and the town itself are not started here, see night/README.md.
+      - name: Tests of the night shift
+        run: python3 -I -m unittest discover -s night/tests -v
+
+      - name: Tests of the gateway and the map for K3s
+        run: python3 -I -m unittest discover -s k3s-town/tests -v
+
+      - name: Tests of the gates, and the invented items
+        run: python3 gates/suite.py
+
+      # Two towns on this machine; ssh-keygen is on the runner.
+      - name: Tests of the gate between two towns
+        run: python3 -I -m unittest discover -s gate/tests -v
+
+      - name: Tests of the crew
+        run: python3 -I -m unittest discover -s crew/tests -v
+
+      - name: Tests of the page for DDEV projects
+        run: python3 -I -m unittest discover -s ddev-town/tests -v
+
+  # The checks of the town.  The way through a real FreeUnit is not run here:
+  # it needs the wasm-wasi-component module, see docs/checks.md.
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    defaults:
+      run:
+        working-directory: checks/page
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Rust target
+        run: rustup target add wasm32-wasip2
+
+      - name: Rules
+        run: cargo test --locked
+
+      - name: Build the component
+        run: |
+          cargo build --release --target wasm32-wasip2 --locked
+          sha256sum target/wasm32-wasip2/release/page_check.wasm
 
   # The static variant: a released FreeUnit serves the page with its `share`
   # route.  The package is a release asset; its hash is pinned here and

@@ -50,8 +50,8 @@ send one step by hand: `step.py wait test` prints why it was not sent.
 
 One row for each move: `n` (only grows), `at`, `what`, `bot`, and where it
 applies `id` (the job), `kind`, `text`, `letter`, `to`, `note`, `reply_to`.
-`what` is `step`, `take`, `back`, `send`, `add`, `ask`, `accept`, `refuse` or
-`note`. A reader skips what it does not know. A `back` of a task of the pool carries its reason in `kind`. No title and no text of a letter
+`what` is `step`, `take`, `back`, `send`, `add`, `ask`, `accept`, `refuse`,
+`note`, or of a request between residents `request`, `agree`, `help`, `cannot`, `late`, `lapse` (by skill, and nobody took it). A reader skips what it does not know. A `back` of a task of the pool carries its reason in `kind`. No title and no text of a letter
 or a note is in the journal. The newest 20000 rows stay.
 
 ## The view
@@ -63,6 +63,8 @@ last step, and the last 300 moves. `desk/view/` is a static page that reads
 **Serve both only to the owner.** The line of a step can name something that is
 not published yet. No address of the desk gives the journal to anybody, and the
 town gets nothing of it.
+What others may see, bot by bot, is the pulse, without the lines of the steps:
+[pulse.md](pulse.md).
 
 Not installed yet. An install puts `desk/view/` behind the owner's key and runs
 `town-desk debug > debug.json` every minute from cron. The page reads it every 30

@@ -1,0 +1,71 @@
+# FreeUnit as the gateway of the cluster.  gateway.py translates, FreeUnit serves.
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: gateway}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: {name: town-gateway}
+rules:
+- apiGroups: [gateway.networking.k8s.io]
+  resources: [gatewayclasses, gateways, httproutes]
+  verbs: [get, list, watch]
+- apiGroups: [gateway.networking.k8s.io]
+  resources: [gatewayclasses/status, gateways/status, httproutes/status]
+  verbs: [patch]
+- apiGroups: [""]
+  resources: [services]
+  verbs: [get, list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata: {name: town-gateway}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: town-gateway}
+subjects: [{kind: ServiceAccount, name: gateway, namespace: town}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: gateway}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}                    # two pods cannot share the port of the machine
+  selector: {matchLabels: {app: gateway}}
+  template:
+    metadata: {labels: {app: gateway}}
+    spec:
+      serviceAccountName: gateway
+      securityContext: {runAsNonRoot: true, runAsUser: 65534, runAsGroup: 65534, seccompProfile: {type: RuntimeDefault}}
+      containers:
+      - name: freeunit
+        image: docker.io/freeunitorg/freeunit:1.37.3-python-3.14-slim
+        command: [unitd, --no-daemon, --control, "unix:/run/unit/control.sock", --pid, /run/unit/unit.pid,
+                  --statedir, /run/unit, --tmpdir, /run/unit, --log, /dev/stdout]
+        # Only this machine can reach the port.  Remove hostIP to open it to the network.
+        ports: [{containerPort: 8000, hostPort: 80, hostIP: 127.0.0.1}]
+        readinessProbe: {tcpSocket: {port: 8000}, periodSeconds: 5}
+        securityContext: &closed {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+        resources: {requests: {cpu: 20m, memory: 32Mi}, limits: {memory: 128Mi}}
+        volumeMounts: [{name: run, mountPath: /run/unit}]
+      - name: translator
+        image: docker.io/freeunitorg/freeunit:1.37.3-python-3.14-slim
+        command: [python3, -B, /app/gateway.py]
+        env: [{name: NODE_IP, valueFrom: {fieldRef: {fieldPath: status.hostIP}}}]
+        securityContext: *closed
+        resources: {requests: {cpu: 10m, memory: 32Mi}, limits: {memory: 96Mi}}
+        volumeMounts: [{name: run, mountPath: /run/unit}, {name: app, mountPath: /app}]
+      volumes:
+      - {name: run, emptyDir: {}}
+      - {name: app, configMap: {name: town-gateway}}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: GatewayClass
+metadata: {name: freeunit}
+spec: {controllerName: freeunit.org/town-gateway}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata: {name: town}
+spec:
+  gatewayClassName: freeunit
+  listeners:
+  - {name: web, protocol: HTTP, port: 80, allowedRoutes: {namespaces: {from: All}}}

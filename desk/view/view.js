@@ -3,7 +3,8 @@
 
 const KIND = { read: "читает", search: "ищет", run: "запускает", write: "пишет", wait: "ждёт", done: "закончил ход" };
 const STATE = { open: "не начато", taken: "в работе", sent: "сдано", asked: "есть вопрос" };
-const WHAT = { take: "начал", back: "вернул", send: "сдал", add: "дополнил", ask: "получил вопрос", accept: "принято", refuse: "отклонено", note: "записка" };
+const WHAT = { take: "начал", back: "вернул", send: "сдал", add: "дополнил", ask: "получил вопрос", accept: "принято", refuse: "отклонено", note: "записка",
+  request: "попросил помочь", agree: "взял просьбу", help: "помог", cannot: "отказал в просьбе", late: "не ответил в срок", lapse: "никто не взял просьбу" };
 const REFRESH = 30000, STALE = 5 * 60000;
 
 const byId = (id) => document.getElementById(id);
