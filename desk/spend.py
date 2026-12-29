@@ -30,7 +30,9 @@ import time
 from contextlib import closing, contextmanager
 
 import bots
-import desk
+from office import conf
+from office.conf import Refused
+from office.store import owner_of
 
 LIMIT, LIMIT_MAX = 50, 10_000                       # cents a day, until the owner sets another number
 FIRST = 10_000                                      # millionths of a dollar: what an answer may cost when nobody knows better
@@ -73,7 +75,7 @@ def limit(db):
 def set_limit(db, text):
     text = text.strip().replace(",", ".")
     if not re.fullmatch(r"[0-9]{1,5}(\.[0-9])?", text) or float(text) > LIMIT_MAX:
-        raise desk.Refused(f"The limit is a number of cents from 0 to {LIMIT_MAX}.")
+        raise Refused(f"The limit is a number of cents from 0 to {LIMIT_MAX}.")
     db.execute("DELETE FROM limits")
     db.execute("INSERT INTO limits VALUES (?)", (float(text),))
     db.execute("DELETE FROM refusals")              # the units ask again
@@ -111,8 +113,8 @@ def dollars(text, what):
     """Millionths of a dollar, or None when the form does not say it."""
     if not text:
         return None
-    if not DOLLARS.fullmatch(text) or float(text) > desk.COST_MAX:
-        raise desk.Refused(f"{what} is a number of dollars from 0 to {desk.COST_MAX}, like 0.0004.")
+    if not DOLLARS.fullmatch(text) or float(text) > conf.COST_MAX:
+        raise Refused(f"{what} is a number of dollars from 0 to {conf.COST_MAX}, like 0.0004.")
     return round(float(text) * 1_000_000)
 
 
@@ -120,14 +122,14 @@ def act(db, name, form):
     """What a form asks for.  Return whether it is granted, and the answer."""
     now, minutes = int(time.time()), form.get("minutes") or str(MINUTES)
     if not re.fullmatch("[0-9]{1,2}", minutes) or not 1 <= int(minutes) <= MINUTES_MAX:
-        raise desk.Refused(f"minutes is a number from 1 to {MINUTES_MAX}.")
+        raise Refused(f"minutes is a number from 1 to {MINUTES_MAX}.")
     until = now + int(minutes) * 60
     other = db.execute("SELECT * FROM places WHERE name = ? AND end IS NULL AND until > ? ORDER BY id DESC LIMIT 1", (name, now)).fetchone()
     if form.get("place"):
         number = int(form["place"]) if re.fullmatch("[0-9]{1,15}", form["place"]) else 0
         mine = db.execute("SELECT * FROM places WHERE id = ? AND name = ? AND end IS NULL", (number, name)).fetchone()
         if mine is None:
-            raise desk.Refused("You have no open place with this number.")
+            raise Refused("You have no open place with this number.")
         if form.get("end"):                         # also after its time: what it did cost is better than a guess
             if form.get("unused"):
                 db.execute("DELETE FROM places WHERE id = ?", (number,))
@@ -166,13 +168,13 @@ def main(args):
     if len(args) > 1:
         sys.exit("use: spend.py [CENTS]")
     os.umask(0o077)
-    with desk.owner_of(os.path.dirname(bots.DB)):
+    with owner_of(os.path.dirname(bots.DB)):
         try:
             with database() as db:
                 if args:
                     set_limit(db, args[0])
                 found = today(db)
-        except desk.Refused as why:
+        except Refused as why:
             sys.exit(str(why))
     print(f"today {found['spent'] / 1e6:.4f} of {found['limit'] / 1e6:.4f} USD, {found['held'] / 1e6:.4f} of it for answers that are not there yet")
     for name, n in found["units"].items():
