@@ -27,6 +27,7 @@ under it says who did what, whether the internet was used and what it cost.
 | `play.py` | the server, only on 127.0.0.1; it runs the unchanged `../desk/desk.py` |
 | `screen.py` | the pages |
 | `album.py`, `album_page.py`, `album.js` | the page of the owner: its versions, photos, screen and script |
+| `streets.py` | the empty streets: the way of a request through FreeUnit in five steps, at `/streets` |
 | `receipt.py` | the receipt of a work, for this page and for the yard |
 | `example/` | three drawings for the example, made for this project |
 | `hall_page.py` | the pages of the town hall; its rules are in `../desk/hall.py` |

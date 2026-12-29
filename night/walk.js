@@ -81,6 +81,18 @@ const result = { steps: [], pages: [], sizes: {}, errors: [] };
     if (await title.inputValue() !== 'Мой альбом: пример') throw new Error('прежнее название не вернулось');
     await keep('album');
   }) &&
+  await step('streets', async () => {
+    await page.goto(url);
+    await page.getByRole('link', { name: 'Посмотреть, как это работает' }).click();
+    await page.getByRole('link', { name: 'Пройти вместе с запросом' }).click();
+    for (let n = 1; n <= 5; n++) {
+      await page.getByRole('heading', { name: `Шаг ${n} из 5` }).waitFor();
+      if (n === 4) await keep('streets');
+      if (n < 5) await page.getByRole('link', { name: 'Дальше', exact: true }).click();
+    }
+    await page.getByRole('link', { name: 'К дому' }).first().click();
+    await page.getByRole('button', { name: 'Показать весь город' }).waitFor();
+  }) &&
   await step('whole', async () => {
     await page.goto(url);
     await press('Показать весь город');

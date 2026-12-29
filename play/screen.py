@@ -250,6 +250,7 @@ def home(state, chosen="", brain="", command=False, notice="", form=None):
         return f"""
 <div id="news"><p>{e(state["news"]["text"])} <a href="/news">Откуда эти новости</a></p></div>
 {own_page(state["page"])}
+<p><a href="/streets">Как это работает</a>: путь запроса внутри FreeUnit, пять коротких шагов.</p>
 <p id="line">На связи юнитов: {online}. Свободных заданий: {free}.{" " + e(state["over"]) if state["over"] else ""}</p>
 <p id="weather">{e(state["weather"]["text"]) if state["weather"] else ""}</p>
 <p>Чтобы посмотреть, как всё работает, нажмите «Позвать трёх ботов для примера».

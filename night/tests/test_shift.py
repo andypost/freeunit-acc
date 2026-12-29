@@ -43,14 +43,14 @@ def walked(**steps):
 class Report(unittest.TestCase):
     def test_a_good_night(self):
         title, text = shift.report(walked(), about())
-        self.assertIn("пройден, шагов 9, замечаний 0", title)
+        self.assertIn("пройден, шагов 10, замечаний 0", title)
         self.assertTrue(text.startswith(title + "\n"))
         self.assertIn("/: да, 900 байт", text)
         self.assertIn("первая страница: да, Tab доходит до 2 из 2", text)
 
     def test_the_step_that_fell(self):
         title, text = shift.report(walked(examples="не дождался", hello=None, close=None), about())
-        self.assertIn("упал шаг 7 из 9", title)
+        self.assertIn("упал шаг 8 из 10", title)
         self.assertIn("УПАЛ. не дождался", text)
         self.assertEqual(text.count(": не дошли"), 2)
         self.assertIn("Пока тихо.", text)

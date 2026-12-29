@@ -47,6 +47,7 @@ import reputation  # noqa: E402
 import screen  # noqa: E402
 import weather  # noqa: E402
 import spend  # noqa: E402
+import streets  # noqa: E402
 import think  # noqa: E402
 import watch  # noqa: E402
 
@@ -605,6 +606,12 @@ class Game:
             text = self.own_page(number("from", 0), album_page.SAID.get(query.get("said"), ""))
         elif method == "GET" and path == "/page.json":
             text, kind = album_page.as_json(self.album.now(), number("from", 0)), "application/json"
+        elif method == "GET" and path == "/streets":
+            text = streets.streets(number("step", 0), self.simple())
+        elif method == "GET" and path == "/streets.txt":
+            text, kind = streets.as_text(), "text/plain"
+        elif method == "GET" and path == "/streets.json":
+            text, kind = streets.as_json(), "application/json"
         elif method == "GET" and path == "/page.html":
             text = self.album.alone()
             more = [("Content-Disposition", 'attachment; filename="page.html"')] if text else []
