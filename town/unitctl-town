@@ -300,7 +300,11 @@ def up(town, a):
             if (code := page(port, path)) != 200:
                 raise RuntimeError(f"http://127.0.0.1:{port}{path} answers {code or 'nothing'}, see the log of unitd")
         for name in settings.get("sites", {}):
-            sites.Sites(town, CONTROL).start(name)
+            try:
+                sites.Sites(town, CONTROL).start(name)
+            except RuntimeError as why:         # a FreeUnit that can not make the walls of a site: never without them
+                sites.Sites(town, CONTROL).stop(name)
+                print(f"the site {name} did not start: {why}", file=sys.stderr)
         if settings.get("sites"):
             start_weather(town)
         share.Shares(town, CONTROL).close_all()     # after a crash unitd still has them; a new start needs a new yes

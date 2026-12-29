@@ -24,10 +24,35 @@ WordPress in a version fixed in `sites.py` with its hash, installs it with
 SQLite, so without a database server, and prints the address and the password.
 `site` lists the sites and `site remove NAME` takes one out; its files stay.
 They run in the town's own FreeUnit, with no process while nobody looks and two
-at most. PHP of a site reads and writes only the folder of that site and starts
-no programs. That stops the usual holes of plugins from reading your codes, but
-it is not a wall: the site runs as the same user as the town. Updates are the owner's: WordPress makes small ones itself, Drupal
-only says that there is one.
+at most.
+
+FreeUnit puts walls around each site: its own folder is its whole disk, and its
+user, its processes and its network are its own. PHP of a site sees no other
+file, no program and no port or socket of this computer. The user of a site is
+one behind these walls only, not a separate account of the computer.
+
+There is no internet behind the walls either. So a site sends no mail, installs
+nothing from its own pages and does not look for updates; WordPress does not
+run its tasks by the clock. Updates are the owner's. A new version of the town
+does not replace a site that is there.
+
+A system may refuse the walls. Then the site answers 503 and the rest of the
+town works; a site never starts without them. Since 24.04 Ubuntu may do so. A
+profile for AppArmor allows them for `unitd` alone (not tried on Ubuntu yet;
+the path is that of your `unitd`):
+
+```sh
+sudo tee /etc/apparmor.d/unitd <<'END'
+abi <abi/4.0>,
+include <tunables/global>
+profile unitd /usr/sbin/unitd flags=(unconfined) {
+  userns,
+}
+END
+sudo systemctl reload apparmor
+```
+
+Start the town again after that.
 
 **Showing a site to others.** `share NAME [--minutes 60] [--with ngrok|localtunnel]`
 says what will be open and waits for a typed yes, each time. Then FreeUnit

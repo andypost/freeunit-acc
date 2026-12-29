@@ -19,7 +19,6 @@ import sites
 import tunnel
 
 PORT = 8270                             # the first door for a tunnel; only the tunnel uses it
-DOCKER = "/var/run/docker.sock"
 HELP = {"ngrok": "ngrok needs a free account: https://ngrok.com/download, then ngrok config add-authtoken YOUR_TOKEN",
         "localtunnel": "it needs Node.js: npm install -g localtunnel"}
 # What guests do not get beside what the site itself keeps closed.
@@ -67,9 +66,7 @@ class Shares:
         site = self.sites.sites[name]
         print(f"This opens the site {name} to everybody on the internet who has the address,\nfor {minutes} minutes, through {kind}. "
               "What they read goes through the computers of that service.\nGuests can only read. The rest of the town stays closed.")
-        if os.access(DOCKER, os.W_OK):
-            print("Take care: you may use Docker here, and so may a site that somebody breaks into. That is as good as the whole computer.")
-        self.sites.start(name)          # with the limits of this version, when the town runs since an older one
+        self.sites.start(name)          # with the walls of this version, when the town runs since an older one
         if self.control.page(site["port"], "/", 60) != 200:
             print("Its front page is closed for guests now, so they will see little. Choose another front page in the site first.")
         try:

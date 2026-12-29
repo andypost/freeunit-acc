@@ -6,6 +6,7 @@
 
 Each site has its own port on 127.0.0.1 and keeps its data in SQLite, so there is no database server.
 All of it is in sites/NAME in the folder of the town: web/ with the code, and `login`.
+A site runs behind walls that FreeUnit makes: it sees its own folder, no other files, no programs and no network.
 """
 
 import hashlib
@@ -29,6 +30,7 @@ DRUPAL = ("https://ftp.drupal.org/files/projects/drupal-11.5.1.tar.gz",
 WORDPRESS = ("https://github.com/WordPress/WordPress", "7.2", "911ec97ba04253128a0d7c90a0dad65341a33ca4")
 SQLITE = ("https://github.com/WordPress/sqlite-database-integration/releases/download/v3.2.1/plugin-sqlite-database-integration.zip",
           "945a66a5cab91a45c85941ed217e3b6780a00f3a64f513394f125dabaa4b1868")
+WALLS = ("cgroup", "credential", "mount", "network", "pid", "uname")
 KINDS = {"drupal": "/user/login", "wordpress": "/"}      # a page that everybody may open; a new Drupal keeps its front page for its owner
 
 
@@ -166,17 +168,30 @@ def install_wordpress(web, name, port):
 def application(web):
     """Small for a small computer: no process while nobody looks, two at most.
 
-    A broken plugin can read the files of its site only, not the codes of the town or of its owner,
-    and starts no programs.  This is a first layer: the site is still the same user as the town.
+    The folder of the site is the whole disk for it, so its paths are /web, /data and /tmp.  Its user, its processes and its
+    network are its own too: it reaches neither the town nor a port or a socket of this computer, nor the internet.
+    Where the system refuses these walls FreeUnit does not start the site.  The options of PHP are a second layer.
     """
-    folder = os.path.dirname(web)
-    temporary = os.path.join(folder, "tmp")
-    return {"type": "php", "processes": {"max": 2, "spare": 0, "idle_timeout": 60}, "working_directory": web,
+    return {"type": "php", "processes": {"max": 2, "spare": 0, "idle_timeout": 60}, "working_directory": "/web",
+            "isolation": {"rootfs": os.path.dirname(web), "namespaces": dict.fromkeys(WALLS, True),
+                          "automount": {"tmpfs": False, "procfs": False}},      # /tmp stays on the disk: the sessions are there
             "options": {"admin": {
-                "memory_limit": "256M", "open_basedir": ":".join(os.path.join(folder, d, "") for d in ("web", "data", "tmp")),
-                "sys_temp_dir": temporary, "upload_tmp_dir": temporary, "session.save_path": temporary,
+                "memory_limit": "256M", "open_basedir": "/web/:/data/:/tmp/",
+                "sys_temp_dir": "/tmp", "upload_tmp_dir": "/tmp", "session.save_path": "/tmp",
                 "disable_functions": "exec,passthru,pcntl_exec,popen,proc_open,shell_exec,system"}},
-            "targets": {"direct": {"root": web}, "index": {"root": web, "script": "index.php"}}}
+            "targets": {"direct": {"root": "/web"}, "index": {"root": "/web", "script": "index.php"}}}
+
+
+def walls_problem():
+    """Why this system may refuse the walls of a site, or "".  It is a guess for a site that does not start."""
+    for name, bad in (("kernel/apparmor_restrict_unprivileged_userns", "1"), ("kernel/unprivileged_userns_clone", "0"), ("user/max_user_namespaces", "0")):
+        try:
+            with open("/proc/sys/" + name, encoding="ascii") as f:
+                if f.read().strip() == bad:
+                    return f"this system may refuse the walls of a site ({name.rpartition('/')[2]} is {bad}), see Sites in town/README.md"
+        except OSError:
+            pass
+    return ""
 
 
 def routes(kind, web, app):
@@ -192,7 +207,8 @@ def routes(kind, web, app):
             {"match": {"uri": direct}, "action": {"pass": f"applications/{app}/direct"}},
             *([{"match": {"uri": ["/index.php", "/index.php/*"]}, "action": index},
                {"match": {"uri": ["*.php", "*.php/*"]}, "action": {"return": 404}}] if kind == "drupal" else []),
-            {"action": {"share": web + "$uri", "index": "index.html", "fallback": index}}]
+            # A link that a site makes in its folder leads nowhere outside of it.
+            {"action": {"share": web + "$uri", "chroot": web, "index": "index.html", "fallback": index}}]
 
 
 # ---------- commands ----------
@@ -224,7 +240,8 @@ class Sites:
     def show(self):
         for name, site in self.sites.items():
             code = self.control.page(site["port"], KINDS[site["kind"]])
-            print(f"{name:8} {site['kind']}, {'up' if code == 200 else f'answers {code}' if code else 'down'}, http://127.0.0.1:{site['port']}/")
+            why = walls_problem() if code == 503 else ""
+            print(f"{name:8} {site['kind']}, {'up' if code == 200 else f'answers {code}' if code else 'down'}, http://127.0.0.1:{site['port']}/{', ' + why if why else ''}")
 
     def add(self, kind, name):
         if not re.fullmatch(r"[a-z][a-z0-9-]{0,31}", name):
@@ -257,7 +274,8 @@ class Sites:
         if code != 200:
             self.stop(name)
             del self.sites[name]
-            raise Failed(f"the site answers {code or 'nothing'}, see {self.town.path('unit', 'unit.log')}; its files are in {folder}")
+            why = walls_problem()
+            raise Failed(f"the site answers {code or 'nothing'}{', ' + why if why else ''}, see {self.town.path('unit', 'unit.log')}; its files are in {folder}")
         self.town.save()
         print(f"Open     http://127.0.0.1:{port}/\n         Only this computer can open it.")
         print(f"Sign in  http://127.0.0.1:{port}/{'user/login' if kind == 'drupal' else 'wp-login.php'}\n         user {user}, password {password}")
